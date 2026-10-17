@@ -1,0 +1,152 @@
+const assert = require('assert');
+const T = require('../js/core-trace.js');
+const P = require('../js/core-paint.js');
+let n = 0;
+const test = (name, fn) => { try { fn(); n++; } catch (e) { console.error('FAIL', name, '\n  ', e.message); process.exitCode = 1; } };
+const near = (a, b, eps, m) => assert.ok(Math.abs(a - b) <= eps, (m || '') + ' ' + a + ' vs ' + b);
+const P_ = (name) => P.PAINTS.find((p) => p.name === name);
+
+// ---- Overlay ----
+test('gesture pan', () => {
+  const t = T.applyGesture(T.newTransform(), { cx: 100, cy: 100, panX: 50, panY: -30, zoom: 1, rotDeg: 0, vw: 400, vh: 800 });
+  near(t.offsetX, 50 / 400, 1e-9); near(t.offsetY, -30 / 400, 1e-9); assert.strictEqual(t.scale, 1);
+});
+test('zoom clamps and keeps centre on screen', () => {
+  let t = T.newTransform();
+  for (let i = 0; i < 50; i++) t = T.applyGesture(t, { cx: 0, cy: 0, panX: 500, panY: 500, zoom: 2, rotDeg: 0, vw: 400, vh: 800 });
+  assert.ok(t.scale <= T.MAX_SCALE); assert.ok(t.offsetX * 400 + 200 <= 400 + 1e-6);
+});
+test('zoom about a point keeps that point fixed', () => {
+  const t = T.applyGesture(T.newTransform(), { cx: 300, cy: 500, panX: 0, panY: 0, zoom: 2, rotDeg: 0, vw: 400, vh: 800 });
+  // image centre (200,400) moves away from the pinch point (300,500) by 2x: (100,100)->(-100,-100)
+  near(t.offsetX * 400 + 200, 100, 1e-6); near(t.offsetY * 400 + 400, 300, 1e-6);
+});
+test('rotation normalises', () => { near(T.normalizeDegrees(190), -170, 1e-9); near(T.normalizeDegrees(-180), 180, 1e-9); });
+
+// ---- Guides ----
+test('guide defaults and handles', () => {
+  const g = T.newGuides(); assert.deepStrictEqual(T.activeHandles(g), []);
+  g.mode = 'twoPoint'; assert.deepStrictEqual(T.activeHandles(g), ['horizon', 'vp1', 'vp2']);
+});
+test('drag moves horizon vertically and clamps', () => {
+  const g = Object.assign(T.newGuides(), { mode: 'onePoint' });
+  const d = T.dragged(g, 'horizon', 0, 100, 400, 800); near(d.horizonY, 0.45 + 0.125, 1e-9);
+  assert.strictEqual(T.dragged(g, 'vp1', 1e6, 0, 400, 800).onePointX, 3);
+});
+test('hit test finds nearest point, horizon band otherwise', () => {
+  const g = Object.assign(T.newGuides(), { mode: 'onePoint' });
+  assert.strictEqual(T.hitTest(g, { px: 200, py: 360, w: 400, h: 800, handleRadius: 40, horizonBand: 28, markerInset: null }), 'vp1');
+  assert.strictEqual(T.hitTest(g, { px: 50, py: 365, w: 400, h: 800, handleRadius: 40, horizonBand: 28, markerInset: null }), 'horizon');
+  assert.strictEqual(T.hitTest(g, { px: 50, py: 600, w: 400, h: 800, handleRadius: 40, horizonBand: 28, markerInset: null }), null);
+});
+test('off-screen point shows as edge marker with gain', () => {
+  const g = Object.assign(T.newGuides(), { mode: 'twoPoint' });
+  assert.ok(T.showsAsMarker(g, 'vp1', 400, 800, 0));
+  const m = T.markerPos(g, 'vp1', 400, 800, 22, 0); assert.ok(m.x >= 0 && m.x <= 400);
+  assert.ok(T.dragGain(g, 'vp1', 400, 800, 22, 0) > 1);
+});
+test('point from edge', () => {
+  const g = Object.assign(T.newGuides(), { mode: 'twoPoint' });
+  const s = T.pointFromEdge(g, 'vp1', 100, 500, 200, 400, 400, 800); // slope -1, horizon y=360: x=100+(360-500)*(100)/(-100)=240
+  near(s.leftX, 240 / 400, 1e-9);
+  assert.strictEqual(T.pointFromEdge(g, 'vp1', 0, 400, 300, 401, 400, 800), null);
+  assert.strictEqual(T.pointFromEdge(g, 'vp3', 100, 500, 200, 400, 400, 800), null);
+});
+test('third point from two edges', () => {
+  const g = Object.assign(T.newGuides(), { mode: 'threePoint' });
+  const s = T.thirdPointFromEdges(g, { ax: 100, ay: 700, bx: 150, by: 400 }, { ax: 300, ay: 700, bx: 250, by: 400 }, 400, 800);
+  near(s.thirdX, 0.5, 1e-9); near(s.thirdY, 100 / 800, 1e-9);
+  assert.strictEqual(T.thirdPointFromEdges(g, { ax: 100, ay: 700, bx: 100, by: 400 }, { ax: 300, ay: 700, bx: 300, by: 400 }, 400, 800), null);
+});
+test('rays: inside = even circle; outside = cone covering the screen', () => {
+  const a = T.rayAngles(200, 400, 400, 800, 4); near(a[1], Math.PI / 2, 1e-9);
+  const b = T.rayAngles(-300, 400, 400, 800, 7); assert.strictEqual(b.length, 7);
+  assert.ok(b[0] < b[6]);
+});
+
+// ---- Tilt ----
+test('tilt flat', () => {
+  near(T.tiltRead('flat', 0, 0, 9.81).degrees, 0, 1e-9);
+  const r = T.tiltRead('flat', 0.5, 0, 9.8); assert.ok(r.degrees > 2 && r.hint === 'Raise the left edge');
+  assert.strictEqual(T.tiltRead('off', 0, 0, 9.8), null); assert.strictEqual(T.tiltRead('flat', 0, 0, 0.1), null);
+});
+test('tilt upright', () => {
+  near(T.tiltRead('upright', 0, 9.81, 0).degrees, 0, 1e-9);
+  assert.ok(T.tiltRead('upright', 0, 9.8, 1.5).hint.includes('down'));
+});
+
+// ---- Measure ----
+test('measure angles', () => {
+  near(T.measureRead(0, 100, 100, 0).degrees, 45, 1e-9);
+  near(T.measureRead(100, 0, 0, 100).degrees, 45, 1e-9);
+  near(T.measureRead(0, 0, 100, 100).degrees, -45, 1e-9);
+  assert.strictEqual(T.measureRead(0, 0, 3, 3), null);
+  const a = T.measureRead(0, 100, 100, 100), b = T.measureRead(0, 100, 100, 0);
+  near(T.angleBetween(a, b), 45, 1e-9); near(T.lengthRatio(a, b), Math.SQRT2, 1e-9);
+  assert.strictEqual(T.describeLine(a), 'level (0°)');
+});
+
+// ---- Outline ----
+test('outline finds a square edge, flat picture gives nothing', () => {
+  const w = 60, h = 60, px = new Uint32Array(w * h).fill(0xFFFFFFFF);
+  for (let y = 20; y < 40; y++) for (let x = 20; x < 40; x++) px[y * w + x] = 0xFF000000;
+  const out = T.outline(px, w, h, 0.5);
+  assert.ok(out.some((v) => v === 0xFF111111)); assert.strictEqual(out[30 * w + 30], 0); assert.strictEqual(out[2 * w + 2], 0);
+  assert.ok(T.outline(new Uint32Array(w * h).fill(0xFF808080), w, h, 1).every((v) => v === 0));
+});
+
+// ---- Colour ----
+test('white/black lab', () => { near(P.toLab(P.rgb(255, 255, 255)).l, 100, 0.01); near(P.toLab(P.rgb(0, 0, 0)).l, 0, 0.01); });
+test('identical colours compare as identical', () => {
+  const r = P.compare(P.rgb(120, 60, 40), P.rgb(120, 60, 40)); assert.strictEqual(r.verdict, 'Practically identical'); assert.strictEqual(r.advice.length, 0);
+});
+test('compare advises lighter / hue', () => {
+  const r = P.compare(P.rgb(80, 40, 30), P.rgb(200, 120, 100)); assert.ok(r.advice.some((a) => a.includes('lighter')));
+});
+test('white gain neutralises a warm cast', () => {
+  const k = P.whiteGainFrom(P.rgb(250, 230, 200)), w = P.applyWhiteGain(P.rgb(250, 230, 200), k);
+  assert.ok(Math.abs(w.r - w.b) <= 2);
+});
+
+// ---- Paint mixing ----
+test('single paint mixes to itself', () => {
+  const o = P_('Yellow Ochre'), m = P.mixPaints([[o, 3]]);
+  assert.ok(Math.abs(m.r - o.rgb.r) <= 1 && Math.abs(m.g - o.rgb.g) <= 1 && Math.abs(m.b - o.rgb.b) <= 1);
+});
+test('white lightens, black darkens, yellow+blue -> green, order independent', () => {
+  const red = P_('Cadmium Red'), L = (c) => P.toLab(c).l;
+  assert.ok(L(P.mixPaints([[red, 1], [P_('Titanium White'), 1]])) > L(red.rgb) + 10);
+  assert.ok(L(P.mixPaints([[red, 1], [P_('Ivory Black'), 1]])) < L(red.rgb));
+  assert.ok(P.toLab(P.mixPaints([[P_('Cadmium Yellow Light'), 1], [P_('Ultramarine Blue'), 1]])).a < 0);
+  assert.deepStrictEqual(P.mixPaints([[red, 1], [P_('Yellow Ochre'), 2]]), P.mixPaints([[P_('Yellow Ochre'), 2], [red, 1]]));
+});
+test('recipe finds a known mix and a single paint', () => {
+  const target = P.mixPaints([[P_('Ultramarine Blue'), 2], [P_('Titanium White'), 1]]);
+  const r = P.recipe(target, P.PAINTS); assert.ok(r.deltaE < 1); assert.ok(r.parts.every((p) => p.count >= 1));
+  assert.ok(P.recipe(P_('Burnt Sienna').rgb, P.PAINTS).deltaE < 1);
+});
+test('suggestions', () => {
+  const cur = P_('Burnt Sienna').rgb, tgt = P.mixPaints([[P_('Burnt Sienna'), 9], [P_('Titanium White'), 1]]);
+  const s = P.suggestAdditions(cur, tgt, P.PAINTS); assert.ok(s.length > 0); assert.strictEqual(s[0].paint.name, 'Titanium White');
+  assert.strictEqual(P.suggestAdditions(cur, cur, P.PAINTS).length, 0);
+  for (let i = 1; i < s.length; i++) assert.ok(s[i - 1].deltaE <= s[i].deltaE);
+  assert.strictEqual(P.amountWords(0.02), 'a tiny touch'); assert.strictEqual(P.amountWords(0.4), 'a good amount');
+});
+
+// ---- Values / ellipse ----
+test('posterize gives only the requested greys', () => {
+  const px = new Uint32Array(256); for (let i = 0; i < 256; i++) px[i] = (0xFF000000 | (i << 16) | (i << 8) | i) >>> 0;
+  for (const lv of [2, 3, 5, 7]) { const set = new Set(P.posterize(px, lv)); assert.ok(set.size <= lv && set.size >= 2); }
+  assert.strictEqual(P.posterize(px, 99).length, 256);
+});
+test('ellipse', () => {
+  near(P.ratioForDegrees(30), 0.5, 1e-9); near(P.degreesForRatio(0.5), 30, 1e-9);
+  const o = P.ellipseOutline(0, 0, 10, 90, 0, 8); near(Math.hypot(o[1].x, o[1].y), 10, 1e-9);
+  near(P.degreesAtHeight(1, 1), 45, 1e-9);
+});
+test('value scale', () => {
+  const s = P.valueSteps(5); assert.strictEqual(s.length, 5); near(s[0].lightness, 100, 1e-9); assert.strictEqual(s[4].grey, 0);
+  assert.strictEqual(P.nearestStep(100, 5), 1); assert.strictEqual(P.nearestStep(0, 5), 5);
+});
+
+console.log(n + ' tests passed');

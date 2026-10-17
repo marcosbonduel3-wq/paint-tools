@@ -1,0 +1,280 @@
+/* Pure maths for TraceView (no DOM). Ported from the Swift/Kotlin versions. Works in browsers and Node. */
+(function (root) {
+  'use strict';
+  const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+  const hyp = (a, b) => Math.sqrt(a * a + b * b);
+  const DEG = Math.PI / 180;
+
+  // ---------- Overlay transform ----------
+  const Opacity = { def: 0.45, min: 0.05, max: 1, clamp: (v) => clamp(v, 0.05, 1) };
+  const MIN_SCALE = 0.05, MAX_SCALE = 20;
+
+  function newTransform() { return { offsetX: 0, offsetY: 0, scale: 1, rotationDeg: 0 }; }
+  function normalizeDegrees(d) {
+    let r = d % 360;
+    if (r > 180) r -= 360;
+    if (r <= -180) r += 360;
+    return r;
+  }
+  // Zoom and rotation happen around the fingers' midpoint (centroid, px of the tracing area).
+  function applyGesture(t, g) {
+    const { cx, cy, panX, panY, zoom, rotDeg, vw, vh } = g;
+    if (vw <= 0 || vh <= 0) return t;
+    const unit = Math.min(vw, vh);
+    const newScale = clamp(t.scale * zoom, MIN_SCALE, MAX_SCALE);
+    const eff = newScale / t.scale;
+    const th = rotDeg * DEG, c = Math.cos(th), s = Math.sin(th);
+    const centerX = vw / 2 + t.offsetX * unit;
+    const centerY = vh / 2 + t.offsetY * unit;
+    const vx = centerX - cx, vy = centerY - cy;
+    const rx = (vx * c - vy * s) * eff, ry = (vx * s + vy * c) * eff;
+    const ncx = clamp(cx + rx + panX, 0, vw), ncy = clamp(cy + ry + panY, 0, vh);
+    return {
+      offsetX: (ncx - vw / 2) / unit, offsetY: (ncy - vh / 2) / unit,
+      scale: newScale, rotationDeg: normalizeDegrees(t.rotationDeg + rotDeg)
+    };
+  }
+
+  // ---------- Perspective guides ----------
+  const PERSP = {
+    maxDragGain: 25, minEdgeSlope: 0.05, minEdgeConvergence: 0.02,
+    minCoord: -2, maxCoord: 3, wideViewScale: 0.2,
+    minLines: 4, maxLines: 40, minOpacity: 0.1, paletteCount: 4,
+    modes: ['off', 'onePoint', 'twoPoint', 'threePoint'],
+    labels: { off: 'Off', onePoint: '1 point', twoPoint: '2 point', threePoint: '3 point' },
+    clampCoord: (v) => clamp(v, -2, 3)
+  };
+  function newGuides() {
+    return {
+      mode: 'off', horizonY: 0.45, onePointX: 0.5, leftX: -0.5, rightX: 1.5, thirdX: 0.5, thirdY: -1.5,
+      lineCount: 12, opacity: 0.7, paletteIndex: 0, locked: false, showParallels: false
+    };
+  }
+  function activeHandles(g) {
+    switch (g.mode) {
+      case 'onePoint': return ['horizon', 'vp1'];
+      case 'twoPoint': return ['horizon', 'vp1', 'vp2'];
+      case 'threePoint': return ['horizon', 'vp1', 'vp2', 'vp3'];
+      default: return [];
+    }
+  }
+  function handlePos(g, h, w, ht) {
+    switch (h) {
+      case 'horizon': return { x: w / 2, y: g.horizonY * ht };
+      case 'vp1': return { x: (g.mode === 'onePoint' ? g.onePointX : g.leftX) * w, y: g.horizonY * ht };
+      case 'vp2': return { x: g.rightX * w, y: g.horizonY * ht };
+      default: return { x: g.thirdX * w, y: g.thirdY * ht };
+    }
+  }
+  function showsAsMarker(g, h, w, ht, topReserve) {
+    if (h === 'horizon') return false;
+    const p = handlePos(g, h, w, ht);
+    return p.x < 0 || p.x > w || p.y < Math.max(0, topReserve || 0) || p.y > ht;
+  }
+  function markerPos(g, h, w, ht, inset, topReserve) {
+    const p = handlePos(g, h, w, ht);
+    if (!showsAsMarker(g, h, w, ht, topReserve)) return p;
+    const cx = w / 2, cy = ht / 2, dx = p.x - cx, dy = p.y - cy;
+    const top = Math.min(Math.max(inset, topReserve || 0), cy * 0.9);
+    const tx = Math.abs(dx) < 1e-3 ? Infinity : (cx - inset) / Math.abs(dx);
+    const limitY = dy < 0 ? cy - top : cy - inset;
+    const ty = Math.abs(dy) < 1e-3 ? Infinity : limitY / Math.abs(dy);
+    const t = Math.min(1, Math.min(tx, ty));
+    return { x: cx + dx * t, y: cy + dy * t };
+  }
+  // markerInset: null = grab at the real position (wide view).
+  function hitTest(g, o) {
+    const { px, py, w, h, handleRadius, horizonBand, markerInset, markerTopReserve } = o;
+    let best = null, bestD = handleRadius;
+    for (const hd of activeHandles(g)) {
+      if (hd === 'horizon') continue;
+      const p = (markerInset != null && markerInset !== undefined)
+        ? markerPos(g, hd, w, h, markerInset, markerTopReserve || 0) : handlePos(g, hd, w, h);
+      const d = hyp(px - p.x, py - p.y);
+      if (d <= bestD) { best = hd; bestD = d; }
+    }
+    if (best) return best;
+    if (g.mode !== 'off' && Math.abs(py - g.horizonY * h) <= horizonBand) return 'horizon';
+    return null;
+  }
+  function dragged(g, h, dxPx, dyPx, w, ht) {
+    if (w <= 0 || ht <= 0) return g;
+    const dx = dxPx / w, dy = dyPx / ht, s = Object.assign({}, g), cc = PERSP.clampCoord;
+    if (h === 'horizon') s.horizonY = cc(g.horizonY + dy);
+    else if (h === 'vp1') { if (g.mode === 'onePoint') s.onePointX = cc(g.onePointX + dx); else s.leftX = cc(g.leftX + dx); }
+    else if (h === 'vp2') s.rightX = cc(g.rightX + dx);
+    else { s.thirdX = cc(g.thirdX + dx); s.thirdY = cc(g.thirdY + dy); }
+    return s;
+  }
+  function dragGain(g, h, w, ht, inset, topReserve) {
+    if (!showsAsMarker(g, h, w, ht, topReserve)) return 1;
+    const real = handlePos(g, h, w, ht), shown = markerPos(g, h, w, ht, inset, topReserve);
+    const rd = hyp(real.x - w / 2, real.y - ht / 2);
+    const sd = Math.max(hyp(shown.x - w / 2, shown.y - ht / 2), 1);
+    return clamp(rd / sd, 1, PERSP.maxDragGain);
+  }
+  // Sets a horizon vanishing point from a real edge through (ax,ay)-(bx,by). null if the edge is too level.
+  function pointFromEdge(g, h, ax, ay, bx, by, w, ht) {
+    if (w <= 0 || ht <= 0) return null;
+    if (h !== 'vp1' && h !== 'vp2') return null;
+    if (!activeHandles(g).includes(h)) return null;
+    const dy = by - ay, len = hyp(bx - ax, dy);
+    if (len < 1 || Math.abs(dy) < PERSP.minEdgeSlope * len) return null;
+    const x = ax + (g.horizonY * ht - ay) * (bx - ax) / dy;
+    const f = PERSP.clampCoord(x / w), s = Object.assign({}, g);
+    if (h === 'vp1') { if (g.mode === 'onePoint') s.onePointX = f; else s.leftX = f; } else s.rightX = f;
+    return s;
+  }
+  function thirdPointFromEdges(g, e1, e2, w, ht) {
+    if (g.mode !== 'threePoint' || w <= 0 || ht <= 0) return null;
+    const d1x = e1.bx - e1.ax, d1y = e1.by - e1.ay, d2x = e2.bx - e2.ax, d2y = e2.by - e2.ay;
+    const l1 = hyp(d1x, d1y), l2 = hyp(d2x, d2y);
+    if (l1 < 1 || l2 < 1) return null;
+    const cross = d1x * d2y - d1y * d2x;
+    if (Math.abs(cross) < PERSP.minEdgeConvergence * l1 * l2) return null;
+    const t = ((e2.ax - e1.ax) * d2y - (e2.ay - e1.ay) * d2x) / cross;
+    const s = Object.assign({}, g);
+    s.thirdX = PERSP.clampCoord((e1.ax + t * d1x) / w);
+    s.thirdY = PERSP.clampCoord((e1.ay + t * d1y) / ht);
+    return s;
+  }
+  // Directions (radians) of `count` lines radiating from a vanishing point over a w x h screen.
+  function rayAngles(vx, vy, w, h, count) {
+    if (count <= 0 || w <= 0 || h <= 0) return [];
+    const inside = vx >= 0 && vx <= w && vy >= 0 && vy <= h;
+    const out = [];
+    if (inside) { for (let i = 0; i < count; i++) out.push(2 * Math.PI * i / count); return out; }
+    const ref = Math.atan2(h / 2 - vy, w / 2 - vx);
+    const cxs = [0, w, w, 0], cys = [0, 0, h, h];
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < 4; i++) {
+      let d = Math.atan2(cys[i] - vy, cxs[i] - vx) - ref;
+      while (d > Math.PI) d -= 2 * Math.PI;
+      while (d <= -Math.PI) d += 2 * Math.PI;
+      lo = Math.min(lo, d); hi = Math.max(hi, d);
+    }
+    if (count === 1) return [ref + (lo + hi) / 2];
+    for (let i = 0; i < count; i++) out.push(ref + lo + (hi - lo) * i / (count - 1));
+    return out;
+  }
+
+  // ---------- Tilt ----------
+  const TILT = { good: 1.5, ok: 4, modes: ['off', 'flat', 'upright'], labels: { off: 'Off', flat: 'Paper flat', upright: 'Paper upright' } };
+  // Gravity vector in phone axes pointing UP (flat, screen up = (0,0,+g)), m/s^2.
+  function tiltRead(mode, gx, gy, gz) {
+    if (mode === 'off') return null;
+    const len = Math.sqrt(gx * gx + gy * gy + gz * gz);
+    if (len < 1) return null;
+    const ux = gx / len, uy = gy / len, uz = clamp(gz / len, -1, 1);
+    const scale = 1 / Math.sin(10 * DEG);
+    if (mode === 'flat') {
+      const degrees = Math.acos(uz) / DEG;
+      let hint;
+      if (uz < 0.2) hint = 'Hold the phone flat above the paper, screen up';
+      else if (degrees <= TILT.good) hint = 'Parallel to the paper';
+      else if (Math.abs(ux) >= Math.abs(uy)) hint = (-ux > 0) ? 'Raise the right edge' : 'Raise the left edge';
+      else hint = (uy > 0) ? 'Raise the bottom edge' : 'Raise the top edge';
+      return { degrees, bubbleX: clamp(ux * scale, -1, 1), bubbleY: clamp(-uy * scale, -1, 1), hint };
+    }
+    const pitch = Math.asin(uz) / DEG;
+    let hint;
+    if (Math.abs(pitch) <= TILT.good) hint = 'Level with the paper';
+    else if (pitch > 0) hint = 'Camera points down: tilt the top toward you';
+    else hint = 'Camera points up: tilt the top away from you';
+    return { degrees: Math.abs(pitch), bubbleX: 0, bubbleY: clamp(uz * scale, -1, 1), hint };
+  }
+
+  // ---------- Measure ----------
+  const MEASURE_MIN = 8, SNAP = 0.5;
+  function measureRead(ax, ay, bx, by) {
+    let dx = bx - ax, dy = ay - by;
+    const len = hyp(dx, dy);
+    if (len < MEASURE_MIN) return null;
+    if (dx < 0 || (dx === 0 && dy < 0)) { dx = -dx; dy = -dy; }
+    return { degrees: Math.atan2(dy, dx) / DEG, length: len };
+  }
+  function angleBetween(a, b) { const d = Math.abs(a.degrees - b.degrees); return d > 90 ? 180 - d : d; }
+  function lengthRatio(a, b) { return a.length <= 0 ? null : b.length / a.length; }
+  function describeLine(r) {
+    const d = r.degrees;
+    if (Math.abs(d) < SNAP) return 'level (0°)';
+    if (Math.abs(d) > 90 - SNAP) return 'upright (90°)';
+    return d > 0 ? Math.round(d) + '° rising to the right' : Math.round(Math.abs(d)) + '° falling to the right';
+  }
+
+  // ---------- Edge outline ----------
+  const EDGE = { line: 0xFF111111, halo: 0xA0FFFFFF };
+  function boxBlur(src, w, h, r) {
+    const win = 2 * r + 1, across = new Float32Array(src.length), res = new Float32Array(src.length);
+    for (let y = 0; y < h; y++) {
+      const row = y * w; let sum = 0;
+      for (let k = -r; k <= r; k++) sum += src[row + clamp(k, 0, w - 1)];
+      for (let x = 0; x < w; x++) {
+        across[row + x] = sum / win;
+        sum += src[row + Math.min(x + r + 1, w - 1)] - src[row + Math.max(x - r, 0)];
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      let sum = 0;
+      for (let k = -r; k <= r; k++) sum += across[clamp(k, 0, h - 1) * w + x];
+      for (let y = 0; y < h; y++) {
+        res[y * w + x] = sum / win;
+        sum += across[Math.min(y + r + 1, h - 1) * w + x] - across[Math.max(y - r, 0) * w + x];
+      }
+    }
+    return res;
+  }
+  // pixels: Uint32Array of 0xAARRGGBB (non-premultiplied). Returns Uint32Array of the same size.
+  function outline(pixels, w, h, detail) {
+    const n = w * h, out = new Uint32Array(n);
+    if (w < 3 || h < 3) return out;
+    const br = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const p = pixels[i], a = ((p >>> 24) & 0xFF) / 255;
+      const l = 0.299 * ((p >>> 16) & 0xFF) + 0.587 * ((p >>> 8) & 0xFF) + 0.114 * (p & 0xFF);
+      br[i] = l * a + 255 * (1 - a);
+    }
+    const radius = clamp(Math.floor(Math.min(w, h) / 450), 1, 4);
+    const soft = boxBlur(br, w, h, radius);
+    const st = new Float32Array(n); let strongest = 0;
+    for (let y = 1; y < h - 1; y++) {
+      const row = y * w;
+      for (let x = 1; x < w - 1; x++) {
+        const i = row + x;
+        const tl = soft[i - w - 1], tc = soft[i - w], tr = soft[i - w + 1], ml = soft[i - 1], mr = soft[i + 1];
+        const bl = soft[i + w - 1], bc = soft[i + w], bR = soft[i + w + 1];
+        const gx = (tr + 2 * mr + bR) - (tl + 2 * ml + bl), gy = (bl + 2 * bc + bR) - (tl + 2 * tc + tr);
+        const s = Math.sqrt(gx * gx + gy * gy);
+        st[i] = s; if (s > strongest) strongest = s;
+      }
+    }
+    if (strongest <= 0) return out;
+    const BINS = 1024, hist = new Int32Array(BINS); let interior = 0;
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      hist[clamp(Math.floor(st[y * w + x] / strongest * (BINS - 1)), 0, BINS - 1)]++; interior++;
+    }
+    let running = 0, pbin = BINS - 1;
+    for (let b = 0; b < BINS; b++) { running += hist[b]; if (running >= interior * 0.99) { pbin = b; break; } }
+    const percentile = (pbin + 1) / BINS * strongest;
+    const reference = Math.max(percentile, 40);
+    const fraction = 0.45 - (0.45 - 0.05) * clamp(detail, 0, 1);
+    const limit = Math.max(fraction * reference, 6);
+    const isLine = new Uint8Array(n);
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) if (st[y * w + x] >= limit) isLine[y * w + x] = 1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (isLine[i]) out[i] = EDGE.line;
+      else if ((x > 0 && isLine[i - 1]) || (x < w - 1 && isLine[i + 1]) || (y > 0 && isLine[i - w]) || (y < h - 1 && isLine[i + w])) out[i] = EDGE.halo;
+    }
+    return out;
+  }
+
+  const api = {
+    clamp, hyp, Opacity, MIN_SCALE, MAX_SCALE, newTransform, normalizeDegrees, applyGesture,
+    PERSP, newGuides, activeHandles, handlePos, showsAsMarker, markerPos, hitTest, dragged, dragGain,
+    pointFromEdge, thirdPointFromEdges, rayAngles, TILT, tiltRead,
+    measureRead, angleBetween, lengthRatio, describeLine, boxBlur, outline
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.Trace = api;
+})(typeof self !== 'undefined' ? self : this);

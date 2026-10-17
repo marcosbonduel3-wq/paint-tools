@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="TraceView">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0F1A1F">
+<title>TraceView</title>
+<link rel="manifest" href="traceview.webmanifest">
+<link rel="apple-touch-icon" href="icons/traceview-180.png">
+<link rel="icon" href="icons/traceview-192.png">
+<link rel="stylesheet" href="css/common.css">
+</head>
+<body>
+<div id="app">
+  <video id="cam" class="fill" playsinline muted autoplay></video>
+  <canvas id="stage" class="stage"></canvas>
+  <div id="ui"></div>
+</div>
+<script src="js/core-trace.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/traceview.js"></script>
+</body>
+</html>
