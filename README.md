@@ -1,34 +1,61 @@
 # TraceView and PaintRef (web version)
 
 Plain HTML, CSS and JavaScript. No build step, no dependencies, nothing is uploaded anywhere.
+Made for **Chrome on Android** (it also runs in other modern browsers).
 
 | File | What it is |
 |---|---|
 | `index.html` | A launcher with two cards |
-| `traceview.html` | TraceView: camera + reference image + perspective guides, grid, edge tool, level, measure |
+| `traceview.html` | TraceView: camera + reference image + perspective guides, grid, edge tool, level, measure, video recording |
 | `paintref.html` | PaintRef: colour match, values view, paint palette, 3D model viewer, construction forms, box and circle in perspective, ellipse practice, value scale |
 | `sw.js` | Service worker: after the first visit both apps open without a network |
+| `js/ui.js` | Shared interface pieces: icons, sheets, panels, back gesture, camera, recording, storage |
 | `js/core-*.js` | The maths, ported from the Swift/Kotlin versions. Run in Node too |
 | `test/*.js` | Maths tests: `node test/core.test.js && node test/model.test.js && node test/shapes.test.js` |
 
-## Putting it on your phone
+## Putting it on your phone (Android)
 
-The camera only works on **https** (or `localhost`). Opening the files from disk will not work. The simplest free options:
+The camera only works on **https** (or `localhost`). Opening the files from disk will not work. Free options:
 
-1. **GitHub Pages** (private repo is fine on a paid plan; public repos are visible to anyone who has the address): upload this folder, enable Pages, open the address in Safari.
+1. **GitHub Pages**: in this repository go to Settings ▸ Pages, choose "Deploy from a branch", branch `main`, folder `/ (root)`. After a minute the address is shown there (for example `https://<user>.github.io/paint-tools/`). A public repo's Pages site is visible to anyone who has the address.
 2. **Netlify Drop** (drag the folder onto app.netlify.com/drop) or Cloudflare Pages: gives an https address in a minute.
-3. On the same Wi-Fi, for a quick look only: `python3 -m http.server` and open `http://<computer-ip>:8000` on a *computer*. iPhone Safari will refuse the camera on plain http.
 
-Then on the iPhone: open the address in **Safari**, tap Share ▸ **Add to Home Screen**. Do it once for TraceView and once for PaintRef (open each page first, so each gets its own icon).
+Then on the phone:
 
-Nothing needs the App Store, signing, or a cable, and nothing expires after 7 days.
+1. Open the address in **Chrome** (not the built-in Mi Browser; Chrome's camera and recording support is the one tested).
+2. Open TraceView, tap Chrome's **⋮** menu ▸ **Add to Home screen** (or **Install app**). Do the same on the PaintRef page, so each gets its own icon.
+3. The first time a tool uses the camera, Chrome asks for permission. Allow it.
+
+On Xiaomi phones (HyperOS / MIUI), battery saving can stop the camera when the screen turns off. If recordings stop by themselves, set Chrome's battery use to **No restrictions** (Settings ▸ Apps ▸ Chrome ▸ Battery saver).
+
+## Recording while you trace
+
+The red **●** button in TraceView's top bar (also shown in tracing mode) records a video of **the camera only**: your paper and hands, without the reference image or guides on top.
+
+- Tap **●** to start; a red timer shows the length and size. Tap **■** (or the timer) to stop.
+- When you stop, you can watch it, **Save to phone** (goes to Downloads; Gallery and Files show it) or **Share…** (send it to Google Photos, a messaging app, etc.).
+- The video is kept in the app until you record again or delete it, even if you close the app. Reopen it from **⋯ ▸ Last recording**.
+- Quality is set in **⋯ ▸ Recording**: *Standard* (about 40 MB a minute) or *Smaller file* (about 11 MB a minute).
+- The screen is kept on while recording. Leaving the app (or the screen turning off) stops the recording and keeps what was recorded.
+- Keep the phone in one orientation while recording.
+- There is no sound.
+- Videos are MP4 when the browser can make MP4 (recent Chrome can), otherwise WebM.
+
+## Getting around
+
+- **Back gesture**: closes the open sheet, leaves tracing mode or a tool, and in PaintRef returns to the list of tools.
+- **ⓘ button** in the top bar: shows or hides the longer explanations in the panels.
+- **Panels in PaintRef**: tap the grab bar at the top of a panel (or swipe it down) to tuck it away and see more of the screen.
+- **Undo**: Reset, Center, Reset guide positions, Reset shape and resetting a paint show an Undo button for a few seconds.
+- **Tracing mode** (the Trace button) hides the controls and locks the image and guides so a resting hand can't move them. Tap Exit, or go back, to leave; the locks go back to how they were.
+- The reference image is shared between TraceView and PaintRef and kept between visits.
 
 ## Known limitations (read these)
 
-- **Not tested on a real iPhone.** It was tested in headless Chromium with a fake camera, and the maths with Node tests. Safari-specific behaviour (camera prompt, full-screen, motion permission, Add to Home Screen) is untested.
-- **No exposure lock on iPhone Safari.** The "Lock exposure" switch tells you so. Calibrating on white paper still works.
-- **Level / tilt sensor** uses the browser's motion sensors: Safari asks for permission when you turn it on, readings are noisier than the native app, and the sign convention differs by device. If the level reads backwards there is a **flip** switch in TraceView's settings.
-- **Keep screen on** needs iOS 16.4 or newer.
-- iOS can clear a web app's saved data if you do not open it for a few weeks. Settings are small and quickly re-made; the paint measurements in PaintRef live in the same storage.
+- **Tested in desktop Chrome at phone size with a fake camera**, and the maths with Node tests. Not tested on a real phone: the camera, recording, motion sensor and Add to Home screen need checking on the device.
+- **Level / tilt sensor** uses the browser's motion sensors: readings are noisier than a native app, and the sign convention differs by device. If the level reads backwards there is a **flip** switch in TraceView's Tools.
+- **Exposure lock** depends on the phone's camera driver. Chrome on Android usually supports it; if not, the switch says so. Calibrating on white paper still works.
+- Page zoom is turned off because pinching is used to resize the image and models.
+- The browser can clear a web app's saved data if it is not opened for a long time or the phone runs low on storage. Settings are small and quickly re-made; the paint measurements in PaintRef and an unsaved recording live in the same storage.
 - The 3D viewer opens `.glb`, `.gltf` (embedded data only), `.obj` and `.stl`. Colours and textures are not shown, by design.
-- Photo picking uses the normal file picker, so you can choose from Photos or Files.
+- Photo picking uses the normal file picker, so you can choose from Gallery, Google Photos or Files.

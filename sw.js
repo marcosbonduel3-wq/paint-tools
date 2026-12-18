@@ -1,5 +1,5 @@
 /* Caches the app files so TraceView and PaintRef start without a network once they have been opened. */
-const CACHE = 'tvpr-v1';
+const CACHE = 'tvpr-v2';
 const FILES = ['./', 'index.html', 'traceview.html', 'paintref.html', 'traceview.webmanifest', 'paintref.webmanifest', 'css/common.css',
   'js/core-trace.js', 'js/core-paint.js', 'js/core-3d.js', 'js/core-model.js', 'js/core-shapes.js', 'js/ui.js', 'js/traceview.js', 'js/paintref.js',
   'icons/traceview-180.png', 'icons/traceview-192.png', 'icons/traceview-512.png', 'icons/paintref-180.png', 'icons/paintref-192.png', 'icons/paintref-512.png'];

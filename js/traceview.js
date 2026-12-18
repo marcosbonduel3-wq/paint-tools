@@ -3,6 +3,7 @@
   'use strict';
   const T = Trace, U = UI, { h } = U;
   const SETTINGS_KEY = 'tv.settings.v1', DB = 'traceview', LINE_COLOURS = ['#40C4FF', '#FFD740'], LINE_NAMES = ['A', 'B'];
+  const REC_META_KEY = 'tv.lastRecording', REC_RATES = { standard: 5000000, small: 1500000 };
   const app = document.getElementById('app'), video = document.getElementById('cam'), stage = document.getElementById('stage'), ui = document.getElementById('ui');
   U.blockPageZoom(); U.registerServiceWorker();
 
@@ -10,10 +11,11 @@
   const saved = U.Store.get(SETTINGS_KEY, {});
   const S = {
     image: null, opacity: T.Opacity.clamp(saved.opacity === undefined ? T.Opacity.def : saved.opacity), locked: !!saved.locked, imageVisible: saved.imageVisible !== false,
-    showGrid: !!saved.showGrid, keepScreenOn: !!saved.keepScreenOn, flipTilt: !!saved.flipTilt,
+    showGrid: !!saved.showGrid, keepScreenOn: !!saved.keepScreenOn, flipTilt: !!saved.flipTilt, recQuality: saved.recQuality === 'small' ? 'small' : 'standard',
     transform: Object.assign(T.newTransform(), saved.transform || {}), guides: Object.assign(T.newGuides(), saved.guides || {}),
-    minimal: false, wide: false, tiltMode: 'off', exposureLocked: false, edgeTool: null, edgeDrag: null, measure: null,
-    studyView: 'off', detail: 0.5, studyWorking: false, filteredImage: null, frozen: null, filteredScene: null, busy: false, cameraProblem: null
+    minimal: false, traceRestore: null, wide: false, tiltMode: 'off', exposureLocked: false, edgeTool: null, edgeDrag: null, measure: null,
+    studyView: 'off', detail: 0.5, studyWorking: false, filteredImage: null, frozen: null, filteredScene: null, busy: false, cameraProblem: null,
+    rec: null, lastRec: null
   };
   S.transform.scale = T.clamp(S.transform.scale, T.MIN_SCALE, T.MAX_SCALE);
   S.guides.lineCount = T.clamp(S.guides.lineCount, T.PERSP.minLines, T.PERSP.maxLines);
@@ -22,7 +24,9 @@
   let saveTimer = null;
   function save() { clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 400); }
   function saveNow() {
-    U.Store.set(SETTINGS_KEY, { opacity: S.opacity, locked: S.locked, imageVisible: S.imageVisible, showGrid: S.showGrid, keepScreenOn: S.keepScreenOn, flipTilt: S.flipTilt, transform: S.transform, guides: S.guides });
+    // While tracing mode has locked things for you, save the locks as they were before, so the app reopens the way you left it.
+    const r = S.traceRestore, locked = r ? r.image : S.locked, guides = r ? Object.assign({}, S.guides, { locked: r.guides }) : S.guides;
+    U.Store.set(SETTINGS_KEY, { opacity: S.opacity, locked, imageVisible: S.imageVisible, showGrid: S.showGrid, keepScreenOn: S.keepScreenOn, flipTilt: S.flipTilt, recQuality: S.recQuality, transform: S.transform, guides });
   }
   const camera = new U.Camera(video);
   const probe = h('div', { style: 'position:fixed;visibility:hidden;padding-top:env(safe-area-inset-top,0px)' }); document.body.appendChild(probe);
@@ -96,11 +100,19 @@
 
   // ---------- Actions ----------
   function setGuides(g) { S.guides = g; save(); requestDraw(); }
+  let toolNav = null, traceNav = null;
+  function openToolNav() { if (!toolNav) toolNav = U.navPush(() => { toolNav = null; act.stopTools(); }); }
   const act = {
-    toggleLock() { S.locked = !S.locked; if (navigator.vibrate) navigator.vibrate(15); save(); renderBottom(); renderTop(); },
+    toggleLock() { S.locked = !S.locked; if (navigator.vibrate) navigator.vibrate(15); save(); renderBottom(); renderTop(); U.toast(S.locked ? 'Image locked.' : 'Image unlocked: you can move it again.', 1600); },
     toggleVisible() { S.imageVisible = !S.imageVisible; save(); requestDraw(); renderBottom(); renderTop(); },
-    center() { S.transform = Object.assign({}, S.transform, { offsetX: 0, offsetY: 0 }); save(); requestDraw(); },
-    reset() { S.transform = T.newTransform(); save(); requestDraw(); },
+    center() {
+      const before = S.transform; S.transform = Object.assign({}, S.transform, { offsetX: 0, offsetY: 0 }); save(); requestDraw();
+      U.undoToast('Image moved to the centre.', () => { S.transform = before; save(); requestDraw(); });
+    },
+    reset() {
+      const before = S.transform; S.transform = T.newTransform(); save(); requestDraw();
+      U.undoToast('Image size, turn and position reset.', () => { S.transform = before; save(); requestDraw(); });
+    },
     guideMode(m) { S.guides = Object.assign({}, S.guides, { mode: m }); if (m === 'off') { S.wide = false; } save(); requestDraw(); renderOverlays(); renderBottom(); },
     guideLines(n) { S.guides = Object.assign({}, S.guides, { lineCount: T.clamp(n, T.PERSP.minLines, T.PERSP.maxLines) }); save(); requestDraw(); },
     guideOpacity(v) { S.guides = Object.assign({}, S.guides, { opacity: T.clamp(v, T.PERSP.minOpacity, 1) }); save(); requestDraw(); },
@@ -108,14 +120,36 @@
     toggleParallels() { S.guides = Object.assign({}, S.guides, { showParallels: !S.guides.showParallels }); save(); requestDraw(); },
     toggleWide() { S.wide = !S.wide; requestDraw(); renderOverlays(); },
     toggleGuideLock() { S.guides = Object.assign({}, S.guides, { locked: !S.guides.locked }); S.wide = false; save(); requestDraw(); renderOverlays(); },
-    resetGuides() { const g = S.guides, f = T.newGuides(); setGuides(Object.assign(f, { mode: g.mode, lineCount: g.lineCount, opacity: g.opacity, paletteIndex: g.paletteIndex, showParallels: g.showParallels })); },
-    startEdge(handle) {
-      if (S.guides.locked) { U.toast('Unlock the guides first (Guides > Lock guides).'); return; }
-      S.edgeTool = { target: handle, firstEdge: null }; S.measure = null; S.wide = false; renderAll();
+    resetGuides() {
+      const g = S.guides, f = T.newGuides();
+      setGuides(Object.assign(f, { mode: g.mode, lineCount: g.lineCount, opacity: g.opacity, paletteIndex: g.paletteIndex, showParallels: g.showParallels, locked: g.locked }));
+      U.undoToast('Guide positions reset.', () => setGuides(g));
     },
-    stopTools() { S.edgeTool = null; S.measure = null; S.edgeDrag = null; renderAll(); },
-    startMeasure() { S.measure = []; S.edgeTool = null; S.wide = false; renderAll(); }
+    startEdge(handle) {
+      if (S.guides.locked) { U.toast('Unlock the guides first (Guides ▸ Lock guides).'); return; }
+      S.edgeTool = { target: handle, firstEdge: null }; S.measure = null; S.wide = false; openToolNav(); renderAll();
+    },
+    stopTools() { S.edgeTool = null; S.measure = null; S.edgeDrag = null; if (toolNav) { const d = toolNav; toolNav = null; d(); } renderAll(); },
+    startMeasure() { S.measure = []; S.edgeTool = null; S.wide = false; openToolNav(); renderAll(); }
   };
+  // Tracing mode hides the controls and locks the image and guides, so a hand resting on the screen can't move them.
+  function enterTrace() {
+    if (toolOpen()) act.stopTools();
+    S.traceRestore = { image: S.locked, guides: S.guides.locked };
+    if (S.image) S.locked = true;
+    S.guides = Object.assign({}, S.guides, { locked: true }); S.wide = false; S.minimal = true;
+    traceNav = U.navPush(() => { traceNav = null; exitTrace(); });
+    save(); renderAll();
+    U.toast('Tracing mode: image and guides are locked. Tap Exit (or go back) to leave.', 3500);
+  }
+  function exitTrace() {
+    if (!S.minimal) return;
+    S.minimal = false;
+    const r = S.traceRestore; S.traceRestore = null;
+    if (r) { S.locked = r.image; S.guides = Object.assign({}, S.guides, { locked: r.guides }); }
+    if (traceNav) { const d = traceNav; traceNav = null; d(); }
+    save(); renderAll();
+  }
   function onEdgeDrawn(a, b, w, hh) {
     const tool = S.edgeTool; if (!tool) return;
     if (tool.target === 'vp3') {
@@ -231,20 +265,19 @@
     S.busy = false;
     if (r.error) { U.toast(r.error); renderOverlays(); return; }
     S.image = r.canvas; S.imageVisible = true; S.transform = T.newTransform(); S.filteredImage = null;
-    U.canvasToBlob(r.canvas, file.type === 'image/png' ? 'image/png' : 'image/jpeg').then((b) => b && U.Store.putBlob(DB, 'last', b));
+    U.RefImage.save(r.canvas, file.type);
     save(); refreshStudy(); renderAll(); requestDraw(); showPreview();
   }
   async function restoreImage() {
-    const blob = await U.Store.getBlob(DB, 'last'); if (!blob) return;
-    const c = await U.canvasFromBlob(blob);
-    if (!c) { U.toast("Your last image couldn't be restored. Please choose it again."); return; }
+    const c = await U.RefImage.load().catch(() => null);
+    if (!c) return;
     if (!S.image) { S.image = c; refreshStudy(); renderAll(); requestDraw(); }
   }
   const chooseImage = () => U.pickFile('image/*', importFile);
   function showPreview() {
     const url = S.image.toDataURL('image/jpeg', 0.8);
     U.openSheet((sh) => [
-      h('h2', { text: 'Your reference image' }), U.note('Check that this is the right picture. You can move, resize and rotate it on the next screen.'),
+      h('h2', { text: 'Your reference image' }), U.note('Check that this is the right picture. You can move, resize and turn it on the next screen.'),
       h('img', { class: 'preview', src: url, alt: 'Preview of the selected image' }),
       U.btn('Start tracing', 'primary', sh.close), U.btn('Choose another', 'secondary', () => { sh.close(); chooseImage(); })
     ]);
@@ -278,39 +311,132 @@
   }
   function unfreeze(msg) { S.frozen = null; S.filteredScene = null; if (msg) U.toast(msg); refreshStudy(); renderChips(); requestDraw(); }
 
+  // ---------- Recording (the camera only, without the overlay) ----------
+  let recTimer = null, recBadge = null, pendingRecReason = null;
+  const recording = () => !!(S.rec && S.rec.recording);
+  function recFileName(r) {
+    const d = r.when ? new Date(r.when) : new Date(), two = (n) => String(n).padStart(2, '0');
+    return 'TraceView-' + d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + '-' + two(d.getHours()) + two(d.getMinutes()) + '.' + r.ext;
+  }
+  function toggleRecording() { if (recording()) stopRecording(); else startRecording(false); }
+  function startRecording(replace) {
+    if (!camera.stream) { U.toast("The camera isn't running yet. Wait for the picture, then try again."); return; }
+    if (!U.VideoRecorder.supported()) { U.toast("This browser can't record video. Open the page in Chrome."); return; }
+    if (!replace && S.lastRec && !S.lastRec.saved) { askBeforeReplacing(); return; }
+    let r;
+    try { r = new U.VideoRecorder(camera.stream, REC_RATES[S.recQuality]); r.start(); } catch (e) { U.toast("Recording couldn't start on this browser."); return; }
+    S.rec = r; r.onData = updateRecBadge; r.onError = () => stopRecording('error');
+    clearInterval(recTimer); recTimer = setInterval(updateRecBadge, 500);
+    U.keepAwake(true);
+    if (!U.Store.get('tv.recTipShown', false)) { U.toast('Recording the camera only: the reference image and guides are not in the video. Tap ■ to stop.', 5500, null, { low: true }); U.Store.set('tv.recTipShown', true); }
+    else U.toast('Recording started.', 1500, null, { low: true });
+    renderTop(); renderChips();
+  }
+  async function stopRecording(reason) {
+    const r = S.rec; if (!r) return;
+    S.rec = null; clearInterval(recTimer); recTimer = null;
+    const res = await r.stop();
+    U.keepAwake(S.keepScreenOn);
+    renderTop(); renderChips();
+    if (!res) { U.toast('Nothing was recorded.'); return; }
+    if (S.lastRec && S.lastRec.url) URL.revokeObjectURL(S.lastRec.url);
+    S.lastRec = Object.assign(res, { saved: false, when: Date.now() });
+    U.Store.set(REC_META_KEY, { type: res.type, ext: res.ext, seconds: res.seconds, saved: false, when: S.lastRec.when });
+    U.Store.putBlob(DB, 'recording', res.blob); // kept in case the app is closed before you save it
+    if (document.visibilityState === 'hidden') pendingRecReason = reason || 'hidden';
+    else showRecording(reason);
+  }
+  function markSaved() { if (!S.lastRec) return; S.lastRec.saved = true; const m = U.Store.get(REC_META_KEY, null); if (m) { m.saved = true; U.Store.set(REC_META_KEY, m); } }
+  async function deleteRecording() {
+    if (S.lastRec && S.lastRec.url) URL.revokeObjectURL(S.lastRec.url);
+    S.lastRec = null; U.Store.remove(REC_META_KEY); await U.Store.deleteBlob(DB, 'recording');
+  }
+  async function restoreRecording() {
+    const meta = U.Store.get(REC_META_KEY, null); if (!meta) return;
+    const blob = await U.Store.getBlob(DB, 'recording');
+    if (!blob) { U.Store.remove(REC_META_KEY); return; }
+    S.lastRec = Object.assign({ blob }, meta);
+    if (!meta.saved) U.toast('You have a recording you haven’t saved yet.', 7000, { label: 'Open', fn: () => showRecording() });
+  }
+  function updateRecBadge() {
+    if (!recBadge || !S.rec) return;
+    recBadge.querySelector('.rt').textContent = U.clock(S.rec.seconds) + '  ·  ' + U.megabytes(S.rec.bytes);
+  }
+  function askBeforeReplacing() {
+    U.openSheet((sh) => [U.sheetHead('Unsaved recording', sh),
+      U.note('Your last recording hasn’t been saved. A new recording replaces it.'),
+      U.btn('Open the last recording', 'primary', () => { sh.close(); showRecording(); }),
+      U.btn('Record a new one', 'secondary', () => { sh.close(); startRecording(true); })]);
+  }
+  function iconBtn(iconName, text, kind, onclick) { return h('button', { class: 'btn ' + kind, onclick }, U.icon(iconName, 20), h('span', { text })); }
+  function showRecording(reason) {
+    let confirmDelete = false;
+    U.openSheet((sh) => {
+      const r = S.lastRec;
+      if (!r) return [U.sheetHead('Recording', sh), U.note('There is no recording.')];
+      if (!r.url) r.url = URL.createObjectURL(r.blob);
+      const name = recFileName(r), out = [U.sheetHead('Your recording', sh)];
+      if (reason === 'hidden') out.push(U.note('Recording stopped when you left the app. Everything up to then is kept.'));
+      if (reason === 'ended' || reason === 'error') out.push(U.note('The camera stopped, so the recording ended. Everything up to then is kept.', true));
+      out.push(h('video', { class: 'recpreview', src: r.url, controls: '', playsinline: '', muted: '', preload: 'metadata' }));
+      out.push(U.note(U.clock(r.seconds || 0) + '  ·  ' + U.megabytes(r.blob.size) + '  ·  ' + r.ext.toUpperCase() + (r.saved ? '  ·  saved' : '  ·  not saved yet')));
+      out.push(iconBtn('download', 'Save to phone', 'primary', () => {
+        U.downloadBlob(r.blob, name); markSaved(); sh.refresh();
+        U.toast('Saved to Downloads as ' + name + '. Gallery and Files show it there.', 5000);
+      }));
+      if (U.canShareFiles()) out.push(iconBtn('share', 'Share…', 'secondary', async () => { const s = await U.shareBlob(r.blob, name); if (s === 'shared') { markSaved(); sh.refresh(); } else if (s === 'failed') U.toast("Couldn't share the video. Use Save to phone instead."); }));
+      out.push(iconBtn('trash', confirmDelete ? 'Tap again to delete' : 'Delete', 'danger', async () => {
+        if (!confirmDelete) { confirmDelete = true; sh.refresh(); return; }
+        await deleteRecording(); sh.close(); U.toast('Recording deleted.');
+      }));
+      out.push(U.help('Closing this keeps the recording here until you record again or delete it. You can reopen it from ⋯ ▸ Last recording.'));
+      return out;
+    }, () => { confirmDelete = false; });
+  }
+
   // ---------- Rendering of controls ----------
   const topEl = h('div'), chipsEl = h('div', { class: 'chipcol' }), bottomEl = h('div'), overEl = h('div'), permEl = h('div');
   ui.append(topEl, chipsEl, overEl, bottomEl, permEl); app.insertBefore(toolLayer, ui);
-  let wideBtn = null; const widePos = { x: 0.93, y: 0.5 };
+  let wideBtn = null; const widePos = { x: 0.9, y: 0.24 };
 
+  function recButton() {
+    const on = recording();
+    return h('button', { class: 'iconbtn rec' + (on ? ' on' : ''), 'aria-label': on ? 'Stop recording' : 'Record video of the camera', onclick: toggleRecording }, U.icon(on ? 'stop' : 'record'));
+  }
   function renderTop() {
     topEl.replaceChildren();
     if (!camera.granted) return;
     if (S.minimal) {
-      topEl.appendChild(h('div', { style: 'position:absolute;z-index:11;right:calc(12px + var(--sar));top:calc(12px + var(--sat));display:flex;background:rgba(0,0,0,.45);border-radius:28px' },
-        h('button', { class: 'iconbtn', 'aria-label': S.imageVisible ? 'Hide image' : 'Show image', text: S.imageVisible ? '👁' : '🚫', onclick: act.toggleVisible }),
-        h('button', { class: 'iconbtn', 'aria-label': S.locked ? 'Unlock image' : 'Lock image', text: S.locked ? '🔒' : '🔓', onclick: act.toggleLock }),
-        h('button', { class: 'iconbtn', 'aria-label': 'Leave tracing mode', text: '⤡', onclick: () => { S.minimal = false; renderAll(); } })));
+      topEl.appendChild(h('div', { style: 'position:absolute;z-index:11;right:calc(12px + var(--sar));top:calc(12px + var(--sat));display:flex;align-items:center;gap:2px;padding:0 4px;background:rgba(0,0,0,.5);border-radius:28px' },
+        S.image ? h('button', { class: 'iconbtn', 'aria-label': S.imageVisible ? 'Hide image' : 'Show image', onclick: act.toggleVisible }, U.icon(S.imageVisible ? 'eye' : 'eyeOff')) : null,
+        S.image ? h('button', { class: 'iconbtn', 'aria-label': S.locked ? 'Unlock image' : 'Lock image', style: S.locked ? '' : 'color:#FFD740', onclick: act.toggleLock }, U.icon(S.locked ? 'lock' : 'unlock')) : null,
+        recButton(),
+        h('button', { class: 'exitbtn', 'aria-label': 'Leave tracing mode', text: 'Exit', onclick: exitTrace })));
       return;
     }
     topEl.appendChild(h('div', { class: 'topbar' }, h('div', { class: 'title', text: 'TraceView' }),
-      h('button', { class: 'pillbtn', text: '🖼 ' + (S.image ? 'Replace image' : 'Choose image'), onclick: chooseImage }),
-      h('button', { class: 'iconbtn', 'aria-label': 'More options', text: '⋯', onclick: showOptions })));
+      h('button', { class: 'pillbtn', 'aria-label': S.image ? 'Replace the reference image' : 'Choose a reference image', onclick: chooseImage }, U.icon('image', 20), h('span', { text: S.image ? 'Image' : 'Choose' })),
+      recButton(), U.helpButton(),
+      h('button', { class: 'iconbtn', 'aria-label': 'More options', onclick: showOptions }, U.icon('more'))));
   }
   function renderChips() {
-    chipsEl.replaceChildren(); tilt.el = null;
+    chipsEl.replaceChildren(); tilt.el = null; recBadge = null;
     if (!camera.granted) return;
     chipsEl.style.top = 'calc(' + (S.minimal ? 8 : 72) + 'px + var(--sat))';
+    if (recording()) {
+      recBadge = h('button', { class: 'badge recbadge', 'aria-label': 'Recording. Tap to stop.', onclick: () => stopRecording() }, h('span', { class: 'recdot' }), h('span', { class: 'rt' }));
+      chipsEl.appendChild(recBadge); updateRecBadge();
+    }
     if (S.tiltMode !== 'off') {
       tilt.el = h('div', { class: 'badge', style: 'padding:8px;border-radius:16px' }, h('canvas', { width: 44, height: 44, style: 'width:44px;height:44px' }),
         h('div', {}, h('div', { class: 't1', style: 'font-weight:700;font-size:15px' }), h('div', { class: 't2', style: 'font-size:12px;max-width:190px' })));
       chipsEl.appendChild(tilt.el); updateTiltView();
     }
-    if (S.exposureLocked) chipsEl.appendChild(h('button', { class: 'badge', text: '🔒 Exposure locked', 'aria-label': 'Exposure and white balance locked. Tap to unlock.', onclick: () => toggleExposure() }));
-    if (S.frozen) chipsEl.appendChild(h('button', { class: 'badge', text: '📷 Frozen · tap for live', 'aria-label': 'Scene frozen. Tap to go back to the live camera.', onclick: () => unfreeze() }));
+    if (S.exposureLocked) chipsEl.appendChild(h('button', { class: 'badge', 'aria-label': 'Exposure and white balance locked. Tap to unlock.', onclick: () => toggleExposure() }, U.icon('lock', 18), h('span', { text: 'Exposure locked' })));
+    if (S.frozen) chipsEl.appendChild(h('button', { class: 'badge', 'aria-label': 'Scene frozen. Tap to go back to the live camera.', onclick: () => unfreeze() }, U.icon('camera', 18), h('span', { text: 'Frozen · tap for live' })));
   }
-  function toolBtn(icon, label, onclick, o) {
-    o = o || {}; return h('button', { class: 'toolbtn' + (o.hl ? ' hl' : ''), disabled: o.disabled, onclick }, h('span', { class: 'ic', text: icon }), h('span', { text: label }));
+  function toolBtn(iconName, label, onclick, o) {
+    o = o || {}; return h('button', { class: 'toolbtn' + (o.hl ? ' hl' : ''), disabled: o.disabled, 'aria-pressed': o.pressed === undefined ? null : String(o.pressed), onclick }, h('span', { class: 'ic' }, U.icon(iconName)), h('span', { text: label }));
   }
   let measureCardEl = null;
   function renderBottom() {
@@ -325,39 +451,47 @@
       return;
     }
     if (S.measure) { measureCardEl = h('div', { class: 'panel' }); bottomEl.appendChild(measureCardEl); renderBottomLive(); return; }
-    const slider = U.sliderRow({ label: 'Opacity', value: S.opacity, min: T.Opacity.min, max: T.Opacity.max, format: U.pct, onInput: (v) => { S.opacity = T.Opacity.clamp(v); save(); requestDraw(); } });
-    bottomEl.appendChild(h('div', { class: 'panel' }, slider, h('div', { class: 'toolrow' },
-      toolBtn(S.locked ? '🔒' : '🔓', S.locked ? 'Unlock' : 'Lock', act.toggleLock, { disabled: !hasImg, hl: S.locked }),
-      toolBtn(S.imageVisible ? '👁' : '🚫', S.imageVisible ? 'Hide' : 'Show', act.toggleVisible, { disabled: !hasImg, hl: !S.imageVisible }),
-      toolBtn('◎', 'Center', act.center, { disabled: !hasImg || S.locked }),
-      toolBtn('↺', 'Reset', act.reset, { disabled: !hasImg || S.locked }),
-      toolBtn('📐', 'Guides', showGuides, { hl: hasGuides() }),
-      toolBtn('🛠', 'Tools', showTools, { hl: S.tiltMode !== 'off' || S.exposureLocked }),
-      toolBtn('⤢', 'Trace', () => { S.minimal = true; renderAll(); U.toast('Tracing mode on. Use the buttons at the top right to leave.'); }))));
+    const kids = [];
+    if (hasImg) {
+      const slider = U.sliderRow({ label: 'Opacity', value: S.opacity, min: T.Opacity.min, max: T.Opacity.max, format: U.pct, onInput: (v) => { S.opacity = T.Opacity.clamp(v); save(); requestDraw(); } });
+      slider.style.flex = '1';
+      kids.push(h('div', { style: 'display:flex;align-items:center;gap:4px' },
+        h('button', { class: 'iconbtn', 'aria-label': S.imageVisible ? 'Hide image' : 'Show image', 'aria-pressed': String(!S.imageVisible), style: S.imageVisible ? '' : 'color:var(--primary)', onclick: act.toggleVisible }, U.icon(S.imageVisible ? 'eye' : 'eyeOff')),
+        slider));
+    }
+    kids.push(h('div', { class: 'toolrow' },
+      hasImg ? toolBtn(S.locked ? 'lock' : 'unlock', S.locked ? 'Unlock' : 'Lock', act.toggleLock, { hl: S.locked, pressed: S.locked }) : null,
+      hasImg ? toolBtn('center', 'Center', act.center, { disabled: S.locked }) : null,
+      hasImg ? toolBtn('reset', 'Reset', act.reset, { disabled: S.locked }) : null,
+      toolBtn('guides', 'Guides', showGuides, { hl: hasGuides() }),
+      toolBtn('measure', 'Measure', act.startMeasure),
+      toolBtn('tools', 'Tools', showTools, { hl: S.tiltMode !== 'off' || S.exposureLocked || S.studyView !== 'off' || !!S.frozen }),
+      toolBtn('trace', 'Trace', enterTrace)));
+    bottomEl.appendChild(h('div', { class: 'panel' }, kids));
   }
   function renderBottomLive() {
     if (!measureCardEl) return;
     const a = area(), reads = lineReadings(a.w, a.h), A = reads[0], B = reads[1], kids = [];
     kids.push(h('div', { style: 'display:flex;align-items:center' }, h('h2', { style: 'flex:1', text: 'Angle and proportion' }),
       S.measure.length ? h('button', { class: 'textbtn', text: 'Clear', onclick: () => { S.measure = []; renderBottom(); requestDraw(); } }) : null, h('button', { class: 'textbtn', text: 'Done', onclick: act.stopTools })));
-    if (!S.measure.length) kids.push(U.note('Drag a finger along something you want to measure, such as a roofline or the edge of a table. Draw a second line to compare it with the first. Drag a dot to adjust a line.'));
+    if (!S.measure.length) kids.push(U.note('Drag a finger along something you want to measure, such as a roofline. Draw a second line to compare. Drag a dot to adjust a line.'));
     reads.forEach((r, i) => kids.push(h('div', { style: 'display:flex;gap:8px' }, h('b', { style: 'width:64px;color:' + LINE_COLOURS[i], text: 'Line ' + LINE_NAMES[i] }), h('span', { text: r ? T.describeLine(r) : 'too short to measure' }))));
     if (A && B) {
       const sharp = T.angleBetween(A, B); kids.push(h('div', { text: 'Angle between them: ' + Math.round(sharp) + '° (' + Math.round(180 - sharp) + '° the other way)' }));
       const ratio = T.lengthRatio(A, B); if (ratio !== null) kids.push(h('div', { text: 'Length: B is ' + ratio.toFixed(2) + ' times as long as A' }));
     }
     if (S.measure.length === 2) kids.push(U.note('Drawing another line starts over with A.'));
-    kids.push(U.note('Measured on the screen, so a phone held at a slant changes the numbers a little. Hold it square to the scene for the truest angles.'));
+    kids.push(U.help('Measured on the screen, so a phone held at a slant changes the numbers a little. Hold it square to the scene for the truest angles.'));
     measureCardEl.replaceChildren(...kids);
   }
   function renderOverlays() {
     overEl.replaceChildren(); wideBtn = null;
     if (!camera.granted) return;
-    if (!S.image && !S.busy && !hasGuides() && !toolOpen()) {
-      overEl.appendChild(h('div', { class: 'empty' }, h('div', { style: 'font-size:44px', text: '🖼' }), h('h2', { style: 'margin:0;font-size:18px', text: 'Choose a picture to trace' }),
+    if (!S.image && !S.busy && !hasGuides() && !toolOpen() && !S.minimal) {
+      overEl.appendChild(h('div', { class: 'empty' }, h('div', { class: 'bigicon' }, U.icon('image', 44)), h('h2', { style: 'margin:0;font-size:18px', text: 'Choose a picture to trace' }),
         U.note('Point your camera at your paper, then pick the image from your photos.'), U.btn('Choose image', 'primary', chooseImage), U.btn('Perspective guides', 'secondary', showGuides)));
     }
-    if (guidesEditable() && !toolOpen()) { wideBtn = U.movableButton(overEl, { pos: widePos, icon: '⤢', label: 'Wide view of guides. Drag to move this button.', onTap: act.toggleWide }); wideBtn.setActive(S.wide); wideBtn.style.zIndex = 9; }
+    if (guidesEditable() && !toolOpen()) { wideBtn = U.movableButton(overEl, { pos: widePos, icon: 'wide', label: 'Wide view of guides. Drag to move this button.', onTap: act.toggleWide }); wideBtn.setActive(S.wide); wideBtn.style.zIndex = 9; }
     if (camera.problem) overEl.appendChild(h('div', { class: 'banner', text: '⚠ ' + camera.problem }));
     if (S.busy || S.studyWorking) overEl.appendChild(h('div', { class: 'spinner' }));
   }
@@ -374,52 +508,63 @@
       guides: () => S.guides, wide: () => S.wide,
       onMode: act.guideMode, onLineCount: act.guideLines, onOpacity: act.guideOpacity, onCyclePalette: act.cyclePalette, onToggleParallels: act.toggleParallels,
       onToggleWideView: act.toggleWide, onToggleLock: act.toggleGuideLock, onReset: act.resetGuides, onEdgeTarget: (hd) => { sh.close(); act.startEdge(hd); }
-    }));
+    }), null, { light: true });
   }
   async function toggleExposure() {
     const lock = !S.exposureLocked;
     if (lock) {
       const ok = await camera.setLockExposure(true);
-      if (!ok) { camera.exposureLocked = false; U.toast("This browser can't lock the camera's exposure. (Chrome on Android can; iPhone Safari can't.)"); return; }
+      if (!ok) { camera.exposureLocked = false; U.toast("This browser can't lock the camera's exposure. Chrome on Android usually can."); return; }
     } else await camera.setLockExposure(false);
     S.exposureLocked = lock; renderChips(); renderBottom();
   }
   function showTools() {
     U.openSheet((sh) => {
       const out = [U.sheetHead('Tools', sh)];
-      out.push(h('h3', { text: 'Outline view' }), U.note('See the reference image, or a frozen still of the real scene, as lines only. It changes what you see, not the file.'));
+      out.push(h('h3', { text: 'Outline view' }), U.help('See the reference image, or a frozen still of the real scene, as lines only. It changes what you see, not the file.'));
       out.push(U.chipRow([{ key: 'off', label: 'Normal' }, { key: 'outline', label: 'Outline' }], S.studyView, (v) => { S.studyView = v; refreshStudy(); sh.refresh(); }));
       if (S.studyView === 'outline') {
-        out.push(U.sliderRow({ label: 'Detail', value: S.detail, min: 0, max: 1, format: () => '', onInput: (v) => { S.detail = v; refreshStudy(150); } }), U.note('Low shows only the main shapes; high adds the small ones.'));
+        out.push(U.sliderRow({ label: 'Detail', value: S.detail, min: 0, max: 1, format: () => '', onInput: (v) => { S.detail = v; refreshStudy(150); } }), U.help('Low shows only the main shapes; high adds the small ones.'));
       }
       if (S.studyView !== 'off' && !S.image && !S.frozen) out.push(U.note('Load a reference image, or freeze the scene below, to use this.', true));
       out.push(U.btn(S.frozen ? 'Back to live camera' : 'Freeze the scene', 'secondary', () => { sh.close(); S.frozen ? unfreeze() : freeze(); }));
-      out.push(U.note('Freezing keeps a still of what the camera sees, so changing light or moving clouds cannot confuse your study. Turning the phone releases it.'));
-      out.push(h('h3', { text: 'Angle and proportion' }), U.note('Draw a line on the screen to read its angle, or draw two to compare their angle and length. It works on the live camera, with or without a reference image.'));
-      out.push(U.btn('Measure angles', 'secondary', () => { sh.close(); act.startMeasure(); }));
-      out.push(h('h3', { text: 'Level' }), U.note('Shows whether the phone is parallel to your paper, which avoids a stretched or slanted view. Choose how your paper is placed.'));
+      out.push(U.help('Freezing keeps a still of what the camera sees, so changing light or moving clouds cannot confuse your study. Turning the phone releases it.'));
+      out.push(h('h3', { text: 'Level' }), U.help('Shows whether the phone is parallel to your paper, which avoids a stretched or slanted view. Choose how your paper is placed.'));
       out.push(U.chipRow(T.TILT.modes.map((m) => ({ key: m, label: T.TILT.labels[m] })), S.tiltMode, async (m) => { await setTiltMode(m); sh.refresh(); }));
-      if (S.tiltMode === 'upright') out.push(U.note('For paper on a wall or easel. This checks up and down tilt only; it cannot tell whether you are square to the paper left to right.'));
-      if (S.tiltMode !== 'off') out.push(U.toggleRow({ title: 'Level reads the wrong way?', subtitle: 'Switch this on if the bubble moves opposite to how the phone tips, or “Paper flat” is not about 0° when the phone lies flat, screen up.', on: S.flipTilt, onToggle: () => { S.flipTilt = !S.flipTilt; tilt.g = null; save(); sh.refresh(); } }));
-      out.push(U.toggleRow({ title: 'Lock exposure and white balance', subtitle: 'Stops the camera from changing brightness and colour on its own, so the view stays steady while you draw. Unlock when the light changes. Many browsers (including iPhone Safari) cannot do this.', on: S.exposureLocked, onToggle: async () => { await toggleExposure(); sh.refresh(); } }));
+      if (S.tiltMode === 'upright') out.push(U.help('For paper on a wall or easel. This checks up and down tilt only; it cannot tell whether you are square to the paper left to right.'));
+      if (S.tiltMode !== 'off') out.push(U.toggleRow({ title: 'Level reads the wrong way?', subtitle: 'Switch on if the bubble moves opposite to how the phone tips.', on: S.flipTilt, onToggle: () => { S.flipTilt = !S.flipTilt; tilt.g = null; save(); sh.refresh(); } }));
+      out.push(U.toggleRow({ title: 'Lock exposure and white balance', subtitle: 'Keeps brightness and colour steady while you draw (and in recordings). Unlock when the light changes.', on: S.exposureLocked, onToggle: async () => { await toggleExposure(); sh.refresh(); } }));
       return out;
     });
   }
   function showOptions() {
-    U.openSheet((sh) => [U.sheetHead('Options', sh),
-      U.toggleRow({ title: 'Alignment grid', subtitle: 'Centre lines and thirds, to help you line things up', on: S.showGrid, onToggle: () => { S.showGrid = !S.showGrid; save(); requestDraw(); sh.refresh(); } }),
-      U.toggleRow({ title: 'Keep screen on', subtitle: 'Stops the screen from sleeping while you trace (needs iOS 16.4+ or a recent Android browser)', on: S.keepScreenOn, onToggle: () => { S.keepScreenOn = !S.keepScreenOn; U.keepAwake(S.keepScreenOn); save(); sh.refresh(); } }),
-      h('h3', { text: 'Brightness tip' }), U.note('Turn the screen brightness up so your paper and the image are easy to see. A steady light on your drawing surface also helps the camera.'),
-      h('h3', { text: 'Gestures' }), U.note("One finger moves the image. Pinch to resize. Twist two fingers to rotate. Lock the image once it lines up, so it can't slip while you draw."),
-      U.btn('Choose a different image', 'secondary', () => { sh.close(); chooseImage(); })]);
+    U.openSheet((sh) => {
+      const out = [U.sheetHead('Options', sh),
+        U.toggleRow({ title: 'Alignment grid', subtitle: 'Centre lines and thirds, to help you line things up', on: S.showGrid, onToggle: () => { S.showGrid = !S.showGrid; save(); requestDraw(); sh.refresh(); } }),
+        U.toggleRow({ title: 'Keep screen on', subtitle: 'Stops the screen from sleeping while you trace. It is always kept on while recording.', on: S.keepScreenOn, onToggle: () => { S.keepScreenOn = !S.keepScreenOn; U.keepAwake(S.keepScreenOn || recording()); save(); sh.refresh(); } }),
+        h('h3', { text: 'Recording' }),
+        U.chipRow([{ key: 'standard', label: 'Standard' }, { key: 'small', label: 'Smaller file' }], S.recQuality, (k) => { S.recQuality = k; save(); sh.refresh(); }),
+        U.note(S.recQuality === 'standard' ? 'Sharp video, about 40 MB per minute.' : 'Softer video, about 11 MB per minute. Good for long sessions.'),
+        U.help('The ● button records what the camera sees, without the reference image or guides. Keep the phone in one orientation while recording. Leaving the app stops the recording and keeps what was recorded.')];
+      if (S.lastRec) out.push(U.btn('Last recording (' + U.clock(S.lastRec.seconds || 0) + (S.lastRec.saved ? ', saved)' : ', not saved)'), 'secondary', () => { sh.close(); showRecording(); }));
+      out.push(h('h3', { text: 'Tips' }), U.note("One finger moves the image. Pinch to resize. Twist two fingers to turn it. Lock it once it lines up."),
+        U.help('Turn the screen brightness up so your paper and the image are easy to see. A steady light on your drawing surface also helps the camera.'));
+      return out;
+    });
   }
 
   // ---------- Camera lifecycle ----------
   async function startCamera() { await camera.start(); renderAll(); }
-  camera.onChange = () => renderAll();
+  camera.onChange = () => { if (S.rec && !camera.stream) stopRecording('ended'); renderAll(); };
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') { if (camera.status === 'idle' || camera.status === 'granted') camera.start(); if (S.keepScreenOn) U.keepAwake(true); }
-    else saveNow();
+    if (document.visibilityState === 'visible') {
+      if (camera.status === 'idle' || camera.status === 'granted') camera.start();
+      if (S.keepScreenOn) U.keepAwake(true);
+      if (pendingRecReason) { const r = pendingRecReason; pendingRecReason = null; showRecording(r); }
+    } else {
+      saveNow();
+      if (recording()) stopRecording('hidden');
+    }
   });
   window.addEventListener('pagehide', saveNow);
   let lastLandscape = null;
@@ -430,8 +575,8 @@
   }).observe(stage);
 
   // ---------- Go ----------
-  renderAll(); restoreImage();
+  renderAll(); restoreImage(); restoreRecording();
   if (S.keepScreenOn) U.keepAwake(true);
   camera.permissionState().then((s) => { if (s === 'granted') startCamera(); });
-  window.TraceViewDebug = { S, camera, draw, act, importFile };
+  window.TraceViewDebug = { S, camera, draw, act, importFile, startRecording, stopRecording, showRecording, enterTrace, exitTrace };
 })();

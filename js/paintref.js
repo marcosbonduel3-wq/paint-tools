@@ -22,34 +22,48 @@
   function resetPaint(p) { const s = U.Store.get(PAINT_KEY, {}); delete s[p.id]; U.Store.set(PAINT_KEY, s); }
   const isMeasured = (p) => { const o = P.PAINTS.find((q) => q.id === p.id); return o.rgb.r !== p.rgb.r || o.rgb.g !== p.rgb.g || o.rgb.b !== p.rgb.b; };
 
+  // The reference picture is shared with TraceView and kept between visits.
   function chooseImage(done) {
     U.pickFile('image/*', async (f) => {
       const sp = h('div', { class: 'spinner' }); document.body.appendChild(sp);
       const r = await U.loadImageFile(f); sp.remove();
-      if (r.error) U.toast(r.error); else ref.canvas = r.canvas;
+      if (r.error) U.toast(r.error); else { ref.canvas = r.canvas; U.RefImage.save(r.canvas, f.type); }
       if (done) done();
     });
   }
+  U.RefImage.load().then((c) => { if (c && !ref.canvas) { ref.canvas = c; if (current && current.onRefLoaded) current.onRefLoaded(); } }).catch(() => {});
+
+  // Small per-tool settings that are kept between visits.
+  const prefs = (key, defaults) => Object.assign({}, defaults, U.Store.get('pr.' + key, {}));
+  const savePrefs = (key, obj) => U.Store.set('pr.' + key, obj);
 
   // ---------- Tool frame ----------
   let current = null;
   function closeTool() { if (current) { current.cleanups.forEach((fn) => { try { fn(); } catch (e) { /* ignore */ } }); current = null; } }
-  function openTool(title, build, topButtons) {
+  function openTool(title, build) {
     closeTool();
     const screen = h('div', { class: 'screen' }), right = h('div', { style: 'display:flex;gap:4px' });
-    const top = h('div', { class: 'topbar' }, h('button', { class: 'iconbtn', text: '‹', 'aria-label': 'Back', onclick: home }), h('div', { class: 'title', text: title }), right);
+    const top = h('div', { class: 'topbar' }, h('button', { class: 'iconbtn', 'aria-label': 'Back to all tools', onclick: home }, U.icon('back')), h('div', { class: 'title', text: title }), right, U.helpButton());
     const panel = h('div', { class: 'panel' });
     const t = {
       screen, panel, cleanups: [], alive: true,
       addLayer(el) { screen.insertBefore(el, top); return el; },
-      setPanel(...nodes) { const y = panel.scrollTop; panel.replaceChildren(...nodes.flat(Infinity).filter(Boolean)); panel.scrollTop = y; },
+      setPanel(...nodes) { const y = panel.scrollTop; panel.replaceChildren(handle, ...nodes.flat(Infinity).filter(Boolean)); panel.scrollTop = y; },
       setTop(...nodes) { right.replaceChildren(...nodes.flat(Infinity).filter(Boolean)); },
-      hidePanel(on) { panel.style.display = on ? 'none' : ''; }
+      hidePanel(on) { panel.style.display = on ? 'none' : ''; },
+      // The part of the screen between the top bar and the panel, where a tool should put its picture.
+      free() {
+        const sh = screen.clientHeight, tb = top.offsetHeight, pb = panel.style.display === 'none' ? sh : panel.offsetTop;
+        return { top: tb, bottom: Math.max(tb + 120, Math.min(sh, pb)) };
+      }
     };
+    const handle = U.panelHandle(panel);
     t.cleanups.push(() => { t.alive = false; });
     screen.append(top, panel); app.replaceChildren(screen); current = t;
     const onResize = () => t.onResize && t.onResize();
     window.addEventListener('resize', onResize); t.cleanups.push(() => window.removeEventListener('resize', onResize));
+    const ro = new ResizeObserver(onResize); ro.observe(panel); t.cleanups.push(() => ro.disconnect());
+    t.cleanups.push(U.navPush(() => home())); // the back gesture returns to the list of tools
     build(t);
   }
   const pillBtn = (text, onclick) => h('button', { class: 'pillbtn', text, onclick });
@@ -77,7 +91,7 @@
   async function toggleExposure(cam, st, render) {
     if (!st.lock) {
       const ok = await cam.setLockExposure(true);
-      if (!ok) { cam.exposureLocked = false; U.toast("This browser can't lock the camera's exposure. (Chrome on Android can; iPhone Safari can't.)"); return; }
+      if (!ok) { cam.exposureLocked = false; U.toast("This browser can't lock the camera's exposure. Chrome on Android usually can."); return; }
       st.lock = true;
     } else { await cam.setLockExposure(false); st.lock = false; }
     render();
@@ -108,14 +122,14 @@
 
   // ---------- Home ----------
   const TOOLS = [
-    { group: 'For painting', key: 'colour', title: 'Colour match', text: 'Compare the colour on your canvas or palette with a colour in your reference. Tells you what to change, and which of your paints to add.', run: toolColour },
-    { group: 'For painting', key: 'values', title: 'Values view', text: 'See your reference (or what the camera sees) as a few flat tones, to judge light and dark before you mix.', run: toolValues },
-    { group: 'For painting', key: 'palette', title: 'Paint palette', text: 'Your nine paints. Measure the real colour of each with the camera so the paint suggestions fit your tubes.', run: toolPalette },
-    { group: 'For drawing', key: 'model', title: '3D model viewer', text: 'Open a 3D model (.glb, .gltf, .obj, .stl) or a built-in form, turn it round and move the light, as a reference for form and shadow.', run: toolModel },
-    { group: 'For drawing', key: 'forms', title: 'Construction forms', text: 'Turnable wire models for building things from simple solids: a Loomis-style head, a Bridgman-style block figure, boxes, balls and cylinders.', run: toolForms },
-    { group: 'For drawing', key: 'shapes', title: 'Box and circle in perspective', text: 'Place a box or a circle on perspective guides, to check the drawing of an object.', run: toolShapes },
-    { group: 'Practice', key: 'ellipses', title: 'Ellipse practice', text: 'Learn how open a circle looks at different angles, and practise drawing it. Includes a cylinder of rings.', run: toolEllipse },
-    { group: 'Practice', key: 'valueScale', title: 'Value scale', text: 'A strip of greys from white to black. Point the camera at a paint swatch to see which grey it matches.', run: toolValueScale }
+    { group: 'For painting', key: 'colour', icon: 'drop', title: 'Colour match', text: 'Compare a colour on your canvas with your reference and get mixing tips.', run: toolColour },
+    { group: 'For painting', key: 'values', icon: 'values', title: 'Values view', text: 'See a picture or the camera in a few flat tones of light and dark.', run: toolValues },
+    { group: 'For painting', key: 'palette', icon: 'palette', title: 'Paint palette', text: 'Measure your own paints so the mixing tips fit your tubes.', run: toolPalette },
+    { group: 'For drawing', key: 'model', icon: 'cube', title: '3D model viewer', short: '3D models', text: 'Turn a 3D model and move the light, for form and shadow.', run: toolModel },
+    { group: 'For drawing', key: 'forms', icon: 'head', title: 'Construction forms', text: 'Wire heads, figures and solids to build drawings from.', run: toolForms },
+    { group: 'For drawing', key: 'shapes', icon: 'box', title: 'Box and circle in perspective', short: 'Box and circle', text: 'Place a box or circle on perspective guides to check a drawing.', run: toolShapes },
+    { group: 'Practice', key: 'ellipses', icon: 'ellipse', title: 'Ellipse practice', text: 'See how open a circle looks at any angle, and practise it.', run: toolEllipse },
+    { group: 'Practice', key: 'valueScale', icon: 'scale', title: 'Value scale', text: 'A grey scale. Point the camera at paint to find its value.', run: toolValueScale }
   ];
   function home() {
     closeTool();
@@ -123,7 +137,8 @@
     let group = '';
     for (const tool of TOOLS) {
       if (tool.group !== group) { group = tool.group; kids.push(h('h3', { text: group })); }
-      kids.push(h('button', { class: 'card', 'aria-label': 'Open ' + tool.title, onclick: () => openTool(tool.title, tool.run, tool.top) }, h('b', { text: tool.title }), h('span', { text: tool.text })));
+      kids.push(h('button', { class: 'card withicon', 'aria-label': 'Open ' + tool.title, onclick: () => openTool(tool.short || tool.title, tool.run) },
+        h('span', { class: 'cic' }, U.icon(tool.icon, 24)), h('span', { class: 'ctext' }, h('b', { text: tool.title }), h('span', { text: tool.text }))));
     }
     kids.push(U.note('Works offline once opened. The camera is used only inside the tools that show it, and nothing is recorded or uploaded.'));
     const el = h('div', { class: 'home' }, kids); app.replaceChildren(el);
@@ -178,6 +193,11 @@
       }
     });
     const corrected = () => (st.mine ? (st.gain ? P.applyWhiteGain(st.mine.rgb, st.gain) : st.mine.rgb) : null);
+    t.onRefLoaded = () => { render(); draw(); };
+    // How close two colours are, in words and as a bar (the number is ΔE, shown only with the explanations).
+    const closeness = (de) => de < 2 ? 'practically identical' : de < 5 ? 'very close' : de < 10 ? 'close' : de < 20 ? 'clearly different' : 'very different';
+    const meter = (de) => h('div', { style: 'height:6px;border-radius:3px;background:var(--surface-var);margin-top:6px;overflow:hidden', 'aria-hidden': 'true' },
+      h('div', { style: 'height:100%;border-radius:3px;background:' + (de < 5 ? '#69F0AE' : de < 20 ? '#FFD740' : '#FF5252') + ';width:' + clamp(100 - de * 2.5, 4, 100) + '%' }));
     function render() {
       t.setTop(pillBtn(ref.canvas ? 'Replace image' : 'Choose image', () => chooseImage(() => { st.reference = null; st.recipe = null; st.token++; render(); draw(); })));
       if (!cam.granted) { t.hidePanel(true); return; }
@@ -188,38 +208,39 @@
       if (!ref.canvas) out.push(msg('Choose a reference image (top right). Then line it up over your canvas and tap a colour in each.'));
       out.push(U.chipRow([{ key: 'move', label: 'Move image' }, { key: 'pick', label: 'Pick colours' }], st.mode === 'move' ? 'move' : 'pick', (k) => { st.mode = k; st.hint = null; render(); }));
       if (st.mode !== 'move') {
-        out.push(U.chipRow([{ key: 'reference', label: 'Tap reference', disabled: st.linked }, { key: 'mine', label: 'Tap my canvas', disabled: st.linked }], st.linked ? '' : st.target, (k) => { st.target = k; render(); }));
-        out.push(U.toggleRow({ title: 'Same spot for both', subtitle: 'One tap reads both: use it when the reference is lined up over your canvas.', on: st.linked, onToggle: () => { st.linked = !st.linked; render(); } }));
+        if (!st.linked) out.push(U.chipRow([{ key: 'reference', label: 'Tap reference' }, { key: 'mine', label: 'Tap my canvas' }], st.target, (k) => { st.target = k; render(); }));
+        out.push(U.toggleRow({ title: 'Same spot for both', subtitle: 'One tap reads both, when the reference is lined up over your canvas.', on: st.linked, onToggle: () => { st.linked = !st.linked; render(); } }));
       }
       out.push(h('div', { class: 'hrow', style: 'align-items:flex-start;gap:12px' }, swatchBox('Reference', st.reference && st.reference.rgb, '#FF9100'), swatchBox(st.gain ? 'Mine (corrected)' : 'Mine', c, '#4DD0C4'),
-        h('div', { style: 'flex:1' }, res ? [h('div', { style: 'font-weight:600', text: res.verdict }), h('div', { class: 'note', text: 'Difference ' + one(res.deltaE) + ' (0 is identical)' })] : U.note('Pick a colour in the reference and one on your canvas.'))));
+        h('div', { style: 'flex:1' }, res ? [h('div', { style: 'font-weight:600', text: res.verdict }), meter(res.deltaE), U.help('Difference ' + one(res.deltaE) + ' (ΔE; 0 is identical, under 5 is hard to tell apart).')] : U.note('Pick a colour in the reference and one on your canvas.'))));
       if (res) {
         if (!res.advice.length) out.push(msg('Nothing to change.')); else res.advice.forEach((a) => out.push(msg('• ' + a)));
-        out.push(U.note('Colours seen through a camera shift with the light. Calibrate on white paper, and use the exposure lock, for a fairer comparison.'));
+        out.push(U.help('Colours seen through a camera shift with the light. Calibrate on white paper, and use the exposure lock, for a fairer comparison.'));
         out.push(U.btn('Read my canvas again', 'secondary', () => { if (st.mine) { const n = readCamera(st.mine.fx, st.mine.fy); if (n) st.mine = { fx: st.mine.fx, fy: st.mine.fy, rgb: n }; render(); } }));
       }
       if (st.reference) {
         out.push(heading('Paint suggestions'));
         if (st.recipe) {
           out.push(row(h('div', { class: 'sw', style: 'width:36px;height:36px;border-radius:8px;border-color:#666;background:' + cssRgb(st.recipe.result) }),
-            h('div', { style: 'flex:1' }, msg('Mix from scratch: ' + st.recipe.parts.map((q) => q.count + (q.count === 1 ? ' part ' : ' parts ') + q.paint.name).join(' + ')), U.note('Predicted difference from the reference: ' + one(st.recipe.deltaE)))));
+            h('div', { style: 'flex:1' }, msg('Mix from scratch: ' + st.recipe.parts.map((q) => q.count + (q.count === 1 ? ' part ' : ' parts ') + q.paint.name).join(' + ')), U.note('Expected result: ' + closeness(st.recipe.deltaE) + '.'))));
         } else out.push(U.note('Working out a recipe…'));
         if (c) {
           if (!adds.length) out.push(msg('Nothing in your palette would bring your mix closer. Try the recipe above instead.'));
           else {
             out.push(msg('Or add to your mix:'));
-            adds.forEach((a) => { const w = P.amountWords(a.fraction); out.push(row(h('div', { class: 'sw', style: 'width:28px;height:28px;border-radius:6px;border-color:#666;background:' + cssRgb(a.paint.rgb) }), h('div', { style: 'flex:1;font-size:15px', text: w[0].toUpperCase() + w.slice(1) + ' of ' + a.paint.name + ' (predicted difference ' + one(a.deltaE) + ')' }))); });
-            out.push(U.note('Add it, stir well, then tap Read my canvas again and repeat. Small steps work best.'));
+            adds.forEach((a) => { const w = P.amountWords(a.fraction); out.push(row(h('div', { class: 'sw', style: 'width:28px;height:28px;border-radius:6px;border-color:#666;background:' + cssRgb(a.paint.rgb) }), h('div', { style: 'flex:1;font-size:15px' }, h('div', { text: w[0].toUpperCase() + w.slice(1) + ' of ' + a.paint.name }), h('div', { class: 'note', text: 'Gets you to: ' + closeness(a.deltaE) })))); });
+            out.push(U.help('Add it, stir well, then tap Read my canvas again and repeat. Small steps work best.'));
           }
         }
-        out.push(U.note('These are predictions from a simple paint-mixing model and your paint colours (set them in Paint palette). Real paint will differ, so treat them as a good first guess.'));
+        out.push(U.help('These are predictions from a simple paint-mixing model and your paint colours (set them in Paint palette). Real paint will differ, so treat them as a good first guess.'));
       }
-      out.push(hint(st.hint)); out.push(errTxt(cam.problem));
+      out.push(errTxt(cam.problem));
+      if (st.hint) out.unshift(hint(st.hint));
       out.push(row(U.btn(st.mode === 'calibrate' ? 'Tap white paper…' : 'Calibrate on white', 'secondary', () => { st.mode = 'calibrate'; st.hint = 'Tap a patch of plain white paper in the camera view.'; render(); }),
         st.gain ? U.btn('Clear', 'secondary', () => { st.gain = null; st.hint = null; render(); }) : null));
       out.push(U.toggleRow({ title: 'Lock exposure', subtitle: "Keeps the camera's brightness and colour balance steady.", on: st.lock, onToggle: () => toggleExposure(cam, st, render) }));
       out.push(U.sliderRow({ label: 'Opacity', value: st.opacity, min: T.Opacity.min, max: 1, format: U.pct, onInput: (v) => { st.opacity = v; draw(); } }));
-      if (st.mode === 'move' && ref.canvas) out.push(U.note('Drag the image to move it, pinch to resize and turn. Moving it clears the reference colour.'));
+      if (st.mode === 'move' && ref.canvas) out.push(U.help('Drag the image to move it, pinch to resize and turn. Moving it clears the reference colour.'));
       t.setPanel(out);
     }
     render(); draw(); cam.start();
@@ -227,23 +248,33 @@
 
   // ---------- Values view ----------
   function toolValues(t) {
-    const st = { source: 'reference', levels: 3, original: false, still: null, flat: null, flatFor: null, working: false, note: null, token: 0 };
-    const cam = cameraLayer(t, 'Values view can take a still from the camera and show it in a few flat tones.', () => render());
+    const pf = prefs('values', { levels: 3 });
+    const st = { source: 'reference', levels: clamp(pf.levels, P.VMIN, P.VMAX), original: false, still: null, flat: null, flatFor: null, liveFlat: null, working: false, note: null, token: 0 };
+    const cam = cameraLayer(t, 'Values view shows what the camera sees in a few flat tones.', () => render());
     cam.wanted = false;
     const stage = t.addLayer(h('canvas', { class: 'stage' })), spin = t.addLayer(h('div', { class: 'spinner', style: 'display:none' }));
+    const empty = t.addLayer(h('div', { class: 'empty', style: 'display:none' }, h('div', { class: 'bigicon' }, U.icon('values', 44)),
+      h('h2', { style: 'margin:0;font-size:18px', text: 'See a picture in flat tones' }), U.note('Choose a reference image, or switch to the camera.'),
+      U.btn('Choose image', 'primary', () => chooseImage(() => { render(); refreshFlat(); }))));
     const base = () => (st.source === 'reference' ? ref.canvas : st.still);
     const live = () => st.source === 'camera' && !st.still;
+    // Fits a picture into the area above the panel.
+    function fitFree(ctx, pic, w) { const fr = t.free(), fh = fr.bottom - fr.top, k = Math.min(w / pic.width, fh / pic.height); ctx.drawImage(pic, (w - pic.width * k) / 2, fr.top + (fh - pic.height * k) / 2, pic.width * k, pic.height * k); }
     function draw() {
       const { ctx, w, h: hh } = U.fitCanvas(stage); ctx.clearRect(0, 0, w, hh);
-      cam.show(live());
-      if (live()) return;
+      empty.style.display = st.source === 'reference' && !ref.canvas ? '' : 'none';
+      if (live()) {
+        cam.show(st.original || !st.liveFlat);
+        if (!st.original && st.liveFlat) ctx.drawImage(st.liveFlat, 0, 0, w, hh); // same crop as the camera view
+        return;
+      }
+      cam.show(false);
       ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, hh);
-      const b = base();
-      if (!b) { ctx.fillStyle = '#fff'; ctx.font = '16px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('Choose a reference image (top right) to see it in flat tones.', w / 2, hh * 0.4, w - 48); return; }
+      const b = base(); if (!b) return;
       const pic = st.original ? b : (st.flatFor === b ? st.flat : null); if (!pic) return;
-      const k = Math.min(w / pic.width, hh / pic.height); ctx.drawImage(pic, (w - pic.width * k) / 2, (hh - pic.height * k) / 2, pic.width * k, pic.height * k);
+      fitFree(ctx, pic, w);
     }
-    t.onResize = draw;
+    t.onResize = draw; t.onRefLoaded = () => { render(); refreshFlat(); };
     function refreshFlat() {
       const b = base(), token = ++st.token; if (!b) { st.flat = null; st.flatFor = null; st.working = false; spin.style.display = 'none'; draw(); return; }
       st.working = true; spin.style.display = '';
@@ -254,25 +285,32 @@
         st.flat = U.pixelsToCanvas(P.posterize(U.canvasPixels(c), st.levels), c.width, c.height); st.flatFor = b; st.working = false; spin.style.display = 'none'; draw();
       }, 120);
     }
+    // Live flat tones: a small frame from the camera a few times a second.
+    const liveTimer = setInterval(() => {
+      if (!t.alive || !live() || !cam.granted || st.original || document.hidden) return;
+      const a = sizeOf(stage), snap = cam.snapshot(a.w, a.h, 480); if (!snap) return;
+      st.liveFlat = U.pixelsToCanvas(P.posterize(U.canvasPixels(snap), st.levels), snap.width, snap.height); draw();
+    }, 250);
+    t.cleanups.push(() => clearInterval(liveTimer));
     function setSource(s) {
-      st.source = s; st.original = false; cam.wanted = s === 'camera' && !st.still;
-      if (s === 'camera') cam.start(); else cam.stop();
-      cam.updateGate(); refreshFlat();
+      st.source = s; st.original = false; st.liveFlat = null; cam.wanted = s === 'camera' && !st.still;
+      if (s === 'camera' && !st.still) cam.start(); else cam.stop();
+      cam.updateGate(); render(); refreshFlat();
     }
     function render() {
-      t.setTop(st.source === 'reference' ? pillBtn(ref.canvas ? 'Replace image' : 'Choose image', () => chooseImage(refreshFlat)) : null);
-      const out = [U.chipRow([{ key: 'reference', label: 'Reference image' }, { key: 'camera', label: 'Camera still' }], st.source, setSource),
-        U.sliderRow({ label: 'Tones', value: st.levels, min: P.VMIN, max: P.VMAX, step: 1, format: String, onInput: (v) => { st.levels = Math.round(v); clearTimeout(st.deb); st.deb = setTimeout(refreshFlat, 60); } })];
+      t.setTop(st.source === 'reference' ? pillBtn(ref.canvas ? 'Replace image' : 'Choose image', () => chooseImage(() => { render(); refreshFlat(); })) : null);
+      const out = [U.chipRow([{ key: 'reference', label: 'Reference image' }, { key: 'camera', label: 'Camera' }], st.source, setSource),
+        U.sliderRow({ label: 'Tones', value: st.levels, min: P.VMIN, max: P.VMAX, step: 1, format: String, onInput: (v) => { st.levels = Math.round(v); savePrefs('values', { levels: st.levels }); clearTimeout(st.deb); st.deb = setTimeout(refreshFlat, 60); } })];
       if (st.source === 'camera') {
-        if (!st.still) out.push(U.btn('Take a still', 'primary', () => {
+        if (!st.still) out.push(U.btn('Freeze this view', 'primary', () => {
           const a = sizeOf(stage), snap = cam.snapshot(a.w, a.h, 1280);
-          if (snap) { st.still = snap; st.note = null; cam.wanted = false; cam.stop(); cam.updateGate(); refreshFlat(); } else { st.note = "The camera picture isn't ready yet. Try again in a moment."; render(); }
+          if (snap) { st.still = snap; st.note = null; cam.wanted = false; cam.stop(); cam.updateGate(); render(); refreshFlat(); } else { st.note = "The camera picture isn't ready yet. Try again in a moment."; render(); }
         }, !cam.granted));
-        else out.push(U.btn('Back to live camera', 'secondary', () => { st.still = null; st.original = false; cam.wanted = true; cam.start(); refreshFlat(); }));
+        else out.push(U.btn('Back to live camera', 'secondary', () => { st.still = null; st.original = false; st.liveFlat = null; cam.wanted = true; cam.start(); cam.updateGate(); render(); refreshFlat(); }));
       }
-      if (base()) out.push(U.btn(st.original ? 'Show flat tones' : 'Show original', 'secondary', () => { st.original = !st.original; render(); draw(); }));
+      if (base() || live()) out.push(U.btn(st.original ? 'Show flat tones' : 'Show original', 'secondary', () => { st.original = !st.original; render(); draw(); }));
       out.push(hint(st.note)); if (live()) out.push(errTxt(cam.problem));
-      out.push(U.note('2 tones is light and dark only. 3 adds a middle tone, which is a good start for any painting; 5 to 7 give finer steps. The tones are spread to fit the picture, so a pale picture still shows its darkest parts.'));
+      out.push(U.help('2 tones is light and dark only. 3 adds a middle tone, which is a good start for any painting; 5 to 7 give finer steps. The tones are spread to fit the picture, so a pale picture still shows its darkest parts.'));
       t.setPanel(out); draw();
     }
     cam.show(false); render(); refreshFlat();
@@ -281,6 +319,8 @@
   // ---------- Paint palette ----------
   function toolPalette(t) {
     const st = { measuring: null, calibrating: false, gain: null, lock: false, hint: null };
+    // Instructions show as a toast and stay pinned at the top of the panel, so they are seen even when the list is scrolled.
+    const setHint = (text) => { st.hint = text; if (text) U.toast(text, 3000); render(); };
     const cam = cameraLayer(t, 'Paint palette measures your real paints by looking at a patch of each through the camera.', () => render());
     const touch = t.addLayer(h('div', { class: 'touch' }));
     cam.wanted = true;
@@ -291,27 +331,32 @@
         if (!snap) { st.hint = "The camera picture isn't ready yet. Try again in a moment."; render(); return; }
         const rgb = U.averageAround(snap, p.x / a.w * snap.width, p.y / a.h * snap.height, Math.max(4, rnd(snap.width / 80)));
         if (!rgb) { st.hint = "Couldn't read the camera there."; render(); return; }
-        if (st.calibrating) { st.gain = P.whiteGainFrom(rgb); st.calibrating = false; st.hint = 'Calibrated on white paper.'; }
-        else if (!st.measuring) st.hint = 'Choose a paint first (Measure), then tap its patch.';
-        else { const c = st.gain ? P.applyWhiteGain(rgb, st.gain) : rgb; savePaint(st.measuring, c); st.hint = 'Saved ' + st.measuring.name + ': ' + P.toHex(c) + '.'; st.measuring = null; }
-        render();
+        if (st.calibrating) { st.gain = P.whiteGainFrom(rgb); st.calibrating = false; setHint('Calibrated on white paper.'); }
+        else if (!st.measuring) setHint('Tap Measure next to a paint first, then tap its patch.');
+        else { const c = st.gain ? P.applyWhiteGain(rgb, st.gain) : rgb, name = st.measuring.name; savePaint(st.measuring, c); st.measuring = null; setHint('Saved ' + name + ': ' + P.toHex(c) + '.'); }
       }
     });
     function render() {
       const out = [hint(st.hint), cam.granted ? errTxt(cam.problem) : null];
       if (cam.granted) {
-        out.push(row(U.btn(st.calibrating ? 'Tap white paper…' : (st.gain ? 'Calibrated (redo)' : 'Calibrate on white'), 'secondary', () => { st.calibrating = true; st.hint = 'Tap a patch of plain white paper in the camera view.'; render(); }),
-          U.btn(st.lock ? 'Exposure locked' : 'Lock exposure', 'secondary', () => toggleExposure(cam, st, render))));
-        out.push(U.note('Measure each paint in the same light, on the same white paper, spread thickly (not thin).'));
+        out.push(U.btn(st.calibrating ? 'Tap white paper…' : (st.gain ? 'Calibrated (redo)' : 'Calibrate on white'), 'secondary', () => { st.calibrating = true; setHint('Tap a patch of plain white paper in the camera view.'); }));
+        out.push(U.toggleRow({ title: 'Lock exposure', subtitle: "Keeps the camera's brightness and colour steady between paints.", on: st.lock, onToggle: () => toggleExposure(cam, st, render) }));
+        out.push(U.help('Measure each paint in the same light, on the same white paper, spread thickly (not thin).'));
       }
       for (const p of paints()) {
         const meas = isMeasured(p), sel = st.measuring && st.measuring.id === p.id;
         out.push(h('div', { class: 'paintrow' }, h('div', { class: 'sw', style: 'width:40px;height:40px;border-radius:10px;border:' + (sel ? '3px solid var(--primary)' : '1px solid rgba(255,255,255,.4)') + ';background:' + cssRgb(p.rgb) }),
           h('div', { class: 'p' }, h('div', { text: p.name }), h('small', { text: p.code + '  ·  ' + P.toHex(p.rgb) + '  ·  ' + (meas ? 'measured' : 'estimated') })),
-          meas ? h('button', { class: 'pbtn', text: 'Reset', onclick: () => { resetPaint(p); render(); } }) : null,
-          cam.granted ? h('button', { class: 'pbtn', text: 'Measure', onclick: () => { st.measuring = p; st.calibrating = false; st.hint = 'Tap the ' + p.name + ' patch in the camera view.'; render(); } }) : null));
+          meas ? h('button', { class: 'pbtn', text: 'Reset', 'aria-label': 'Reset ' + p.name + ' to the built-in colour', onclick: () => {
+            const keep = p.rgb; resetPaint(p); render();
+            U.undoToast(p.name + ' set back to the built-in colour.', () => { savePaint(p, keep); render(); });
+          } }) : null,
+          cam.granted ? h('button', { class: 'pbtn', text: sel ? 'Cancel' : 'Measure', 'aria-label': (sel ? 'Stop measuring ' : 'Measure ') + p.name, onclick: () => {
+            if (sel) { st.measuring = null; setHint(null); return; }
+            st.measuring = p; st.calibrating = false; setHint('Tap the ' + p.name + ' patch in the camera view.');
+          } }) : null));
       }
-      out.push(U.note('Titanium white is not pure white on paper, and earth colours look different thick and thin. That is why measuring your own tubes gives better suggestions than the built-in guesses.'));
+      out.push(U.help('Titanium white is not pure white on paper, and earth colours look different thick and thin. That is why measuring your own tubes gives better suggestions than the built-in guesses.'));
       t.setPanel(out);
     }
     t.panel.style.maxHeight = '62%';
@@ -320,7 +365,7 @@
 
   // ---------- Value scale ----------
   function toolValueScale(t) {
-    const st = { count: 7, reading: null, gain: null, calibrating: false, lock: false, note: null };
+    const st = { count: clamp(prefs('valueScale', { count: 7 }).count, P.VS.minSteps, P.VS.maxSteps), reading: null, gain: null, calibrating: false, lock: false, note: null };
     const cam = cameraLayer(t, 'Value scale reads the grey of a paint swatch through the camera. The strip itself works without it.', () => render());
     const stage = t.addLayer(h('canvas', { class: 'stage' })), touch = t.addLayer(h('div', { class: 'touch' }));
     function draw() { const { ctx, w, h: hh } = U.fitCanvas(stage); ctx.clearRect(0, 0, w, hh); if (cam.granted && st.reading) ring(ctx, st.reading.fx, st.reading.fy, w, hh, '#4DD0C4'); }
@@ -340,7 +385,7 @@
     const stripBox = h('div'), readBox = h('div');
     function updateStrip() {
       const steps = P.valueSteps(st.count), nearest = st.reading ? P.nearestStep(st.reading.lightness, st.count) : null;
-      stripBox.replaceChildren(h('div', { class: 'strip' }, steps.map((s) => h('div', { class: s.number === nearest ? 'near' : '', style: 'background:rgb(' + s.grey + ',' + s.grey + ',' + s.grey + ');color:' + (s.lightness > 50 ? '#000' : '#fff'), text: String(s.number) }))), U.note('1 is white, ' + st.count + ' is black.'));
+      stripBox.replaceChildren(h('div', { class: 'strip' }, steps.map((s) => h('div', { class: s.number === nearest ? 'near' : '', style: 'background:rgb(' + s.grey + ',' + s.grey + ',' + s.grey + ');color:' + (s.lightness > 50 ? '#000' : '#fff'), text: String(s.number) }))), h('div', { class: 'note', style: 'margin-top:6px', text: '1 is white, ' + st.count + ' is black.' }));
       readBox.replaceChildren(st.reading ? h('div', { style: 'font-weight:600', text: 'Closest to step ' + nearest + ' of ' + st.count + ' (lightness ' + rnd(st.reading.lightness) + ' out of 100).' })
         : cam.granted ? msg('Tap a paint swatch in the camera view to read its tone.') : null);
     }
@@ -348,12 +393,12 @@
       const out = [stripBox, readBox];
       updateStrip();
       out.push(hint(st.note)); if (cam.granted) out.push(errTxt(cam.problem));
-      out.push(U.sliderRow({ label: 'Steps', value: st.count, min: P.VS.minSteps, max: P.VS.maxSteps, step: 1, format: String, onInput: (v) => { st.count = Math.round(v); updateStrip(); } }));
+      out.push(U.sliderRow({ label: 'Steps', value: st.count, min: P.VS.minSteps, max: P.VS.maxSteps, step: 1, format: String, onInput: (v) => { st.count = Math.round(v); savePrefs('valueScale', { count: st.count }); updateStrip(); } }));
       if (cam.granted) {
         out.push(row(U.btn(st.calibrating ? 'Tap white paper…' : 'Calibrate on white', 'secondary', () => { st.calibrating = true; st.note = 'Tap a patch of plain white paper in the camera view.'; render(); }),
           st.gain ? U.btn('Clear', 'secondary', () => { st.gain = null; st.note = null; render(); }) : null));
         out.push(U.toggleRow({ title: 'Lock exposure', subtitle: "Keeps the camera's brightness steady while you compare.", on: st.lock, onToggle: () => toggleExposure(cam, st, render) }));
-        out.push(U.note("A camera adjusts its brightness to the scene, so a reading is a guide, not a measurement. Lock the exposure and calibrate on white paper in the same light for steadier results."));
+        out.push(U.help("A camera adjusts its brightness to the scene, so a reading is a guide, not a measurement. Lock the exposure and calibrate on white paper in the same light for steadier results."));
       }
       t.setPanel(out); draw();
     }
@@ -396,8 +441,10 @@
     };
   }
   function toolModel(t) {
-    const st = { mesh: F3.sampleByName('Sphere'), title: 'Sphere', error: null, loading: false, dragTarget: 'model', tones: 1 };
-    const prm = { yaw: -30, pitch: 15, zoom: 1, slideX: 0, slideY: -0.16, lightAzimuth: 40, lightElevation: 40, ambient: 0.15, bands: 0, background: 0.12 };
+    const pf = prefs('model', { tones: 1, ambient: 0.15, background: 0.12 });
+    const st = { mesh: F3.sampleByName('Sphere'), title: 'Sphere', error: null, loading: false, dragTarget: 'model', tones: clamp(pf.tones, 1, 7) };
+    const prm = { yaw: -30, pitch: 15, zoom: 1, slideX: 0, slideY: 0, lightAzimuth: 40, lightElevation: 40, ambient: clamp(pf.ambient, 0, 0.6), bands: 0, background: pf.background };
+    const keep = () => savePrefs('model', { tones: st.tones, ambient: prm.ambient, background: prm.background });
     const canvas = t.addLayer(h('canvas', { class: 'stage', style: 'pointer-events:none' })), touch = t.addLayer(h('div', { class: 'touch' }));
     let gl = null;
     try { gl = makeRenderer(canvas); if (gl) gl.setMesh(st.mesh); } catch (e) { gl = null; }
@@ -405,7 +452,10 @@
       if (!gl) return;
       const dpr = Math.min(window.devicePixelRatio || 1, 3), w = canvas.clientWidth, hh = canvas.clientHeight;
       if (canvas.width !== rnd(w * dpr) || canvas.height !== rnd(hh * dpr)) { canvas.width = rnd(w * dpr); canvas.height = rnd(hh * dpr); }
-      prm.bands = st.tones <= 1 ? 0 : st.tones; gl.draw(prm, w, hh);
+      prm.bands = st.tones <= 1 ? 0 : st.tones;
+      // Centre the model in the space above the panel, and keep it small enough to fit there.
+      const fr = t.free(), short = Math.max(Math.min(w, hh), 1), fit = Math.min(1, 0.9 * (fr.bottom - fr.top) / short), centre = (fr.top + fr.bottom) / 2;
+      gl.draw(Object.assign({}, prm, { zoom: prm.zoom * fit, slideY: prm.slideY - (hh / 2 - centre) / short }), w, hh);
     }
     t.onResize = draw; t.debugParams = prm;
     U.touchSurface(touch, {
@@ -417,7 +467,7 @@
         draw();
       }
     });
-    const resetView = () => { prm.yaw = -30; prm.pitch = 15; prm.zoom = 1; prm.slideX = 0; prm.slideY = -0.16; };
+    const resetView = () => { prm.yaw = -30; prm.pitch = 15; prm.zoom = 1; prm.slideX = 0; prm.slideY = 0; };
     function select(mesh, name) { st.mesh = mesh; st.title = name; st.error = null; if (gl) gl.setMesh(mesh); render(); draw(); }
     function openModel() {
       U.pickFile('', async (file) => {
@@ -440,11 +490,12 @@
         h('div', { class: 'chips', style: 'flex-wrap:wrap' }, F3.SAMPLE_NAMES.map((n) => h('button', { class: 'chip' + (st.title === n ? ' sel' : ''), style: 'flex:1 1 30%', text: n, onclick: () => select(F3.sampleByName(n), n) }))),
         heading('One finger moves'),
         U.chipRow([{ key: 'model', label: 'The model' }, { key: 'light', label: 'The light' }], st.dragTarget, (k) => { st.dragTarget = k; render(); }),
-        U.sliderRow({ label: 'Tones', value: st.tones, min: 1, max: 7, step: 1, format: (v) => (v <= 1 ? 'Smooth' : String(v)), onInput: (v) => { st.tones = Math.round(v); draw(); } }),
-        U.sliderRow({ label: 'Fill light', value: prm.ambient, min: 0, max: 0.6, format: U.pct, onInput: (v) => { prm.ambient = v; draw(); } }),
-        U.chipRow([{ key: 0.05, label: 'Dark' }, { key: 0.5, label: 'Grey' }, { key: 0.95, label: 'Light' }], prm.background, (k) => { prm.background = k; render(); draw(); }),
+        U.sliderRow({ label: 'Tones', value: st.tones, min: 1, max: 7, step: 1, format: (v) => (v <= 1 ? 'Off' : String(v)), onInput: (v) => { st.tones = Math.round(v); keep(); draw(); } }),
+        U.sliderRow({ label: 'Fill light', value: prm.ambient, min: 0, max: 0.6, format: U.pct, onInput: (v) => { prm.ambient = v; keep(); draw(); } }),
+        heading('Background'),
+        U.chipRow([{ key: 0.12, label: 'Dark' }, { key: 0.5, label: 'Grey' }, { key: 0.95, label: 'Light' }], prm.background, (k) => { prm.background = k; keep(); render(); draw(); }),
         U.btn('Reset view and light', 'secondary', () => { resetView(); prm.lightAzimuth = 40; prm.lightElevation = 40; draw(); }),
-        U.note('One finger turns the model (or moves the light). Two fingers pinch to zoom and drag to slide. Tones 2 to 7 show the shading as that many flat steps, which helps you see the big light and dark shapes. Surfaces are shown plain; colours and textures in the file are not shown.')];
+        U.help('One finger turns the model (or moves the light). Two fingers pinch to zoom and drag to slide. Tones 2 to 7 show the shading as that many flat steps, which helps you see the big light and dark shapes. Surfaces are shown plain; colours and textures in the file are not shown.')];
       t.setPanel(out);
     }
     render(); draw();
@@ -468,7 +519,9 @@
     return lines.map((l) => F3.poly(l.points.map((p) => F3.V((p.x - c.x) / r, (p.y - c.y) / r, (p.z - c.z) / r)), l.closed, l.layer));
   }
   function toolForms(t) {
-    const st = { kind: 'head', hidden: new Set(), yaw: -30, pitch: 12, zoom: 1, sx: 0, sy: 0, distance: 6, round: false, lean: 0, twist: 0, bw: 1.4, bh: 1, bd: 1, behind: false };
+    const pf = prefs('forms', { kind: 'head', distance: 6 });
+    const st = { kind: FORM_KINDS.some((k) => k.key === pf.kind) ? pf.kind : 'head', hidden: new Set(), yaw: -30, pitch: 12, zoom: 1, sx: 0, sy: 0, distance: clamp(pf.distance, 2.5, 16), round: false, lean: 0, twist: 0, bw: 1.4, bh: 1, bd: 1, behind: false };
+    const keep = () => savePrefs('forms', { kind: st.kind, distance: st.distance });
     const cam = cameraLayer(t, 'Construction forms can show the camera behind the model, so you can draw along on paper.', () => { draw(); render(); });
     cam.wanted = false; cam.show(false);
     const stage = t.addLayer(h('canvas', { class: 'stage', style: 'background:#15201E' })), touch = t.addLayer(h('div', { class: 'touch' }));
@@ -487,7 +540,7 @@
       const { ctx, w, h: hh } = U.fitCanvas(stage); ctx.clearRect(0, 0, w, hh);
       stage.style.background = st.behind ? 'transparent' : '#15201E'; cam.show(st.behind && cam.granted);
       if (st.behind && !cam.granted) return;
-      const scale = Math.min(w, hh) * 0.4 * st.zoom, cx = w / 2 + st.sx, cy = hh * 0.4 + st.sy; ctx.lineCap = 'round';
+      const fr = t.free(), scale = Math.min(w, fr.bottom - fr.top) * 0.42 * st.zoom, cx = w / 2 + st.sx, cy = (fr.top + fr.bottom) / 2 + st.sy; ctx.lineCap = 'round';
       for (const l of model.lines) {
         if (st.hidden.has(l.layer)) continue;
         const col = LAYER_COLOURS[l.layer % LAYER_COLOURS.length], pr = l.points.map((p) => F3.project(F3.orient(p, st.yaw, st.pitch), st.distance, scale, cx, cy));
@@ -512,11 +565,11 @@
     const rebuild = () => { model = build(); draw(); };
     function render() {
       const out = [];
-      for (let i = 0; i < FORM_KINDS.length; i += 3) out.push(U.chipRow(FORM_KINDS.slice(i, i + 3), st.kind, (k) => { st.kind = k; st.hidden = new Set(); model = build(); render(); draw(); }));
-      out.push(U.note(FORM_TEXT[st.kind]));
+      for (let i = 0; i < FORM_KINDS.length; i += 3) out.push(U.chipRow(FORM_KINDS.slice(i, i + 3), st.kind, (k) => { st.kind = k; st.hidden = new Set(); keep(); model = build(); render(); draw(); }));
+      out.push(U.help(FORM_TEXT[st.kind]));
       if (model.names.length > 1) {
         out.push(heading('Show'));
-        out.push(h('div', { class: 'chips', style: 'flex-wrap:wrap' }, model.names.map((n, i) => h('button', { class: 'chip' + (st.hidden.has(i) ? '' : ' sel'), style: 'flex:1 1 30%', text: n, onclick: () => { if (st.hidden.has(i)) st.hidden.delete(i); else st.hidden.add(i); render(); draw(); } }))));
+        out.push(h('div', { class: 'chips', style: 'flex-wrap:wrap' }, model.names.map((n, i) => U.toggleChip(n, !st.hidden.has(i), () => { if (st.hidden.has(i)) st.hidden.delete(i); else st.hidden.add(i); render(); draw(); }, 'flex:1 1 30%'))));
       }
       if (st.kind === 'figure') {
         out.push(U.toggleRow({ title: 'Round limbs', subtitle: 'Tubes instead of blocks.', on: st.round, onToggle: () => { st.round = !st.round; rebuild(); render(); } }));
@@ -524,13 +577,13 @@
         out.push(U.sliderRow({ label: 'Twist', value: st.twist, min: -60, max: 60, format: (v) => rnd(v) + '°', onInput: (v) => { st.twist = v; rebuild(); } }));
       }
       if (st.kind === 'box') for (const [k, label] of [['bw', 'Width'], ['bh', 'Height'], ['bd', 'Depth']]) out.push(U.sliderRow({ label, value: st[k], min: 0.3, max: 2.5, format: one, onInput: (v) => { st[k] = v; rebuild(); } }));
-      out.push(U.sliderRow({ label: 'Distance', value: st.distance, min: 2.5, max: 16, format: (v) => String(rnd(v)), onInput: (v) => { st.distance = v; draw(); } }));
-      out.push(U.note('Close up gives strong perspective, far away gives flatter, more even forms.'));
-      out.push(row(U.btn('Front view', 'secondary', () => { st.yaw = 0; st.pitch = 0; st.zoom = 1; st.sx = 0; st.sy = 0; draw(); }), U.btn('Side view', 'secondary', () => { st.yaw = -90; st.pitch = 0; draw(); }),
-        U.btn('Three-quarter', 'secondary', () => { st.yaw = -30; st.pitch = 12; st.zoom = 1; st.sx = 0; st.sy = 0; draw(); })));
+      out.push(U.sliderRow({ label: 'Distance', value: st.distance, min: 2.5, max: 16, format: (v) => String(rnd(v)), onInput: (v) => { st.distance = v; keep(); draw(); } }));
+      out.push(U.help('Close up gives strong perspective, far away gives flatter, more even forms.'));
+      out.push(row(U.btn('Front', 'secondary', () => { st.yaw = 0; st.pitch = 0; st.zoom = 1; st.sx = 0; st.sy = 0; draw(); }), U.btn('Side', 'secondary', () => { st.yaw = -90; st.pitch = 0; draw(); }),
+        U.btn('¾ view', 'secondary', () => { st.yaw = -30; st.pitch = 12; st.zoom = 1; st.sx = 0; st.sy = 0; draw(); })));
       out.push(behindToggle(cam, st, render, draw));
       if (st.behind && cam.granted) out.push(errTxt(cam.problem));
-      out.push(U.note('One finger turns the model. Two fingers pinch to zoom and drag to slide.'));
+      out.push(U.help('One finger turns the model. Two fingers pinch to zoom and drag to slide.'));
       t.setPanel(out);
     }
     render(); draw();
@@ -543,7 +596,9 @@
 
   // ---------- Ellipse practice ----------
   function toolEllipse(t) {
-    const st = { mode: 'single', cx: 0.5, cy: 0.4, size: 0.3, degrees: 35, rotation: 0, axes: true, square: true, horizon: 0.45, distance: 1, behind: false };
+    const pf = prefs('ellipses', { mode: 'single', degrees: 35, rotation: 0, axes: true, square: true, distance: 1 });
+    const st = { mode: pf.mode === 'cylinder' ? 'cylinder' : 'single', cx: 0.5, cy: 0.5, size: 0.3, degrees: clamp(pf.degrees, P.ELL.minDegrees, P.ELL.maxDegrees), rotation: clamp(pf.rotation, -90, 90), axes: !!pf.axes, square: !!pf.square, horizon: 0.45, distance: clamp(pf.distance, 0.3, 3), behind: false };
+    const keep = () => savePrefs('ellipses', { mode: st.mode, degrees: st.degrees, rotation: st.rotation, axes: st.axes, square: st.square, distance: st.distance });
     const cam = cameraLayer(t, 'Ellipse practice can show the camera behind the ellipse.', () => { draw(); render(); });
     cam.wanted = false; cam.show(false);
     const stage = t.addLayer(h('canvas', { class: 'stage' })), touch = t.addLayer(h('div', { class: 'touch' }));
@@ -556,9 +611,10 @@
       const { ctx, w, h: hh } = U.fitCanvas(stage); ctx.clearRect(0, 0, w, hh);
       stage.style.background = st.behind ? 'transparent' : '#1B2220'; cam.show(st.behind && cam.granted);
       if (st.behind && !cam.granted) return;
-      const radius = st.size * Math.min(w, hh);
+      // Everything is placed in the space above the panel (fr.top..fr.bottom).
+      const fr = t.free(), fh = fr.bottom - fr.top, radius = st.size * Math.min(w, fh);
       if (st.mode === 'single') {
-        const c = { x: st.cx * w, y: st.cy * hh }, th = st.rotation * Math.PI / 180, co = Math.cos(th), si = Math.sin(th), minorR = radius * P.ratioForDegrees(st.degrees);
+        const c = { x: st.cx * w, y: fr.top + st.cy * fh }, th = st.rotation * Math.PI / 180, co = Math.cos(th), si = Math.sin(th), minorR = radius * P.ratioForDegrees(st.degrees);
         const at = (a, b) => ({ x: c.x + co * a - si * b, y: c.y + si * a + co * b });
         if (st.square) {
           const q = [at(radius, radius), at(-radius, radius), at(-radius, -radius), at(radius, -radius)]; ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 1.2; ctx.setLineDash([10, 8]);
@@ -567,7 +623,7 @@
         if (st.axes) { ctx.strokeStyle = '#4DD0C4'; ctx.lineWidth = 1.5; seg(ctx, at(-radius * 1.15, 0), at(radius * 1.15, 0)); const reach = minorR + radius * 0.25; seg(ctx, at(0, -reach), at(0, reach)); }
         strokeEll(ctx, P.ellipseOutline(c.x, c.y, radius, st.degrees, st.rotation), '#FF4081', 2.5);
       } else {
-        const x = st.cx * w, hor = st.horizon * hh, top = hh * 0.16, bottom = hh * 0.62;
+        const x = st.cx * w, hor = fr.top + st.horizon * fh, top = fr.top + fh * 0.12, bottom = fr.top + fh * 0.88;
         ctx.strokeStyle = '#FFD740'; ctx.lineWidth = 1.5; ctx.setLineDash([14, 8]); seg(ctx, { x: 0, y: hor }, { x: w, y: hor }); ctx.setLineDash([]);
         ctx.fillStyle = '#FFD740'; ctx.font = '13px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText('Eye level', 8, hor - 12);
         ctx.strokeStyle = 'rgba(255,255,255,.45)'; ctx.lineWidth = 1.5; seg(ctx, { x: x - radius, y: top }, { x: x - radius, y: bottom }); seg(ctx, { x: x + radius, y: top }, { x: x + radius, y: bottom });
@@ -582,26 +638,27 @@
       transformEnabled: () => !(st.behind && !cam.granted),
       onTransform: (g) => {
         if (g.vw <= 0 || g.vh <= 0) return;
+        const fr = t.free(), fh = Math.max(fr.bottom - fr.top, 1);
         st.cx = clamp(st.cx + g.panX / g.vw, 0.05, 0.95);
-        if (st.mode === 'single') st.cy = clamp(st.cy + g.panY / g.vh, 0.1, 0.9); else st.horizon = clamp(st.horizon + g.panY / g.vh, 0.05, 0.95);
+        if (st.mode === 'single') st.cy = clamp(st.cy + g.panY / fh, 0.05, 0.95); else st.horizon = clamp(st.horizon + g.panY / fh, 0.02, 0.98);
         st.size = clamp(st.size * g.zoom, 0.05, 0.6); draw();
       }
     });
     function render() {
-      const out = [U.chipRow([{ key: 'single', label: 'One ellipse' }, { key: 'cylinder', label: 'Cylinder of rings' }], st.mode, (k) => { st.mode = k; render(); draw(); })];
+      const out = [U.chipRow([{ key: 'single', label: 'One ellipse' }, { key: 'cylinder', label: 'Cylinder of rings' }], st.mode, (k) => { st.mode = k; keep(); render(); draw(); })];
       if (st.mode === 'single') {
         const info = h('div', { style: 'font-weight:600' }), upd = () => { info.textContent = 'Degree ' + rnd(st.degrees) + '°: the short axis is ' + rnd(P.ratioForDegrees(st.degrees) * 100) + '% of the long axis.'; };
         upd(); out.push(info);
-        const degRow = U.sliderRow({ label: 'Degree', value: st.degrees, min: P.ELL.minDegrees, max: P.ELL.maxDegrees, format: (v) => rnd(v) + '°', onInput: (v) => { st.degrees = v; upd(); draw(); } });
+        const degRow = U.sliderRow({ label: 'Degree', value: st.degrees, min: P.ELL.minDegrees, max: P.ELL.maxDegrees, format: (v) => rnd(v) + '°', onInput: (v) => { st.degrees = v; keep(); upd(); draw(); } });
         out.push(degRow);
-        out.push(h('div', { class: 'chips' }, [10, 25, 45, 65, 90].map((d) => h('button', { class: 'chip', text: d + '°', onclick: () => { st.degrees = d; degRow.setValue(d); upd(); draw(); } }))));
-        out.push(U.sliderRow({ label: 'Tilt', value: st.rotation, min: -90, max: 90, format: (v) => rnd(v) + '°', onInput: (v) => { st.rotation = v; draw(); } }));
-        out.push(U.toggleRow({ title: 'Show the two axes', subtitle: "The short axis points along the cylinder's centre line.", on: st.axes, onToggle: () => { st.axes = !st.axes; render(); draw(); } }));
-        out.push(U.toggleRow({ title: 'Show the box around it', subtitle: 'Every ellipse touches its box in the middle of each side.', on: st.square, onToggle: () => { st.square = !st.square; render(); draw(); } }));
-        out.push(U.note('Drag to move, pinch to resize. 90° is a full circle (you look straight at it); a small degree is a thin ellipse (you look along its surface). Try drawing it on paper, then check.'));
+        out.push(h('div', { class: 'chips' }, [10, 25, 45, 65, 90].map((d) => h('button', { class: 'chip', text: d + '°', onclick: () => { st.degrees = d; keep(); degRow.setValue(d); upd(); draw(); } }))));
+        out.push(U.sliderRow({ label: 'Tilt', value: st.rotation, min: -90, max: 90, format: (v) => rnd(v) + '°', onInput: (v) => { st.rotation = v; keep(); draw(); } }));
+        out.push(U.toggleRow({ title: 'Show the two axes', subtitle: "The short axis points along the cylinder's centre line.", on: st.axes, onToggle: () => { st.axes = !st.axes; keep(); render(); draw(); } }));
+        out.push(U.toggleRow({ title: 'Show the box around it', subtitle: 'Every ellipse touches its box in the middle of each side.', on: st.square, onToggle: () => { st.square = !st.square; keep(); render(); draw(); } }));
+        out.push(U.help('Drag to move, pinch to resize. 90° is a full circle (you look straight at it); a small degree is a thin ellipse (you look along its surface). Try drawing it on paper, then check.'));
       } else {
-        out.push(U.sliderRow({ label: 'Distance', value: st.distance, min: 0.3, max: 3, format: one, onInput: (v) => { st.distance = v; draw(); } }));
-        out.push(U.note('The yellow line is your eye level. A ring on it is seen edge-on (a line). The farther a ring is above or below it, the more it opens. Moving farther away (a bigger distance) flattens every ring. Drag to move, pinch to resize; vertical drag moves the eye level.'));
+        out.push(U.sliderRow({ label: 'Distance', value: st.distance, min: 0.3, max: 3, format: one, onInput: (v) => { st.distance = v; keep(); draw(); } }));
+        out.push(U.help('The yellow line is your eye level. A ring on it is seen edge-on (a line). The farther a ring is above or below it, the more it opens. Moving farther away (a bigger distance) flattens every ring. Drag to move, pinch to resize; vertical drag moves the eye level.'));
       }
       out.push(U.toggleRow({ title: 'Camera behind', subtitle: 'Draw along with the guide on your own paper.', on: st.behind, onToggle: () => { st.behind = !st.behind; cam.wanted = st.behind; if (st.behind) cam.start(); else cam.stop(); cam.updateGate(); render(); draw(); } }));
       if (st.behind && cam.granted) out.push(errTxt(cam.problem));
@@ -614,7 +671,7 @@
   // The control panel covers the lower part of the screen, so the shape starts higher up than the core default.
   const liftShape = (s) => Object.assign(s, { y: 0.56 });
   function toolShapes(t) {
-    const st = { backdrop: 'plain', guides: Object.assign(T.newGuides(), { mode: 'twoPoint' }), shape: liftShape(Shapes.defaultShape('twoPoint')), target: 'shape', showCard: true, wide: false, transform: T.newTransform(), wideBtn: null };
+    const st = { backdrop: 'plain', guides: Object.assign(T.newGuides(), { mode: 'twoPoint' }), shape: liftShape(Shapes.defaultShape('twoPoint')), target: 'shape', wide: false, transform: T.newTransform(), wideBtn: null };
     const widePos = { x: 0.88, y: 0.28 };
     const cam = cameraLayer(t, 'Box and circle can sit over the live camera view.', () => { draw(); render(); });
     cam.wanted = false; cam.show(false);
@@ -629,14 +686,14 @@
     }
     function updateWideBtn() {
       if (st.wideBtn) { st.wideBtn.remove(); st.wideBtn = null; }
-      if (st.guides.mode !== 'off' && !st.guides.locked) { st.wideBtn = U.movableButton(t.screen, { pos: widePos, icon: '⤢', label: 'Wide view of guides. Drag to move this button.', onTap: () => { st.wide = !st.wide; st.wideBtn.setActive(st.wide); draw(); } }); st.wideBtn.setActive(st.wide); }
+      if (st.target === 'guides' && st.guides.mode !== 'off' && !st.guides.locked) { st.wideBtn = U.movableButton(t.screen, { pos: widePos, icon: 'wide', label: 'Wide view of guides. Drag to move this button.', onTap: () => { st.wide = !st.wide; st.wideBtn.setActive(st.wide); draw(); } }); st.wideBtn.setActive(st.wide); }
     }
     const seg = (ctx, a, b) => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); };
     function draw() {
       const { ctx, w, h: hh } = U.fitCanvas(stage); ctx.clearRect(0, 0, w, hh);
       stage.style.background = st.backdrop === 'plain' ? '#262B2A' : 'transparent'; cam.show(st.backdrop === 'camera' && cam.granted);
       if (st.backdrop === 'camera' && !cam.granted) return;
-      if (st.backdrop === 'image') { if (ref.canvas) drawFit(ctx, ref.canvas, w, hh, st.transform, 0.85); else { ctx.fillStyle = '#fff'; ctx.font = '16px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('Choose a reference image (use the button below) to draw over it.', w / 2, hh * 0.35, w - 48); } }
+      if (st.backdrop === 'image') { if (ref.canvas) drawFit(ctx, ref.canvas, w, hh, st.transform, 0.85); else { ctx.fillStyle = '#fff'; ctx.font = '16px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('Choose a reference image (button in the panel) to draw over it.', w / 2, hh * 0.2, w - 48); } }
       U.drawGuides(ctx, w, hh, st.guides, { wide: st.wide, showHandles: st.target === 'guides' && !st.guides.locked, topReserve: safeTop() + U.TOP_RESERVE_BASE });
       if (!usable() || st.wide) return;
       const r = Shapes.compute(st.shape, st.guides, w, hh); if (!r.ok) return;
@@ -653,7 +710,7 @@
         }
       }
     }
-    t.onResize = draw; t.debugState = st;
+    t.onResize = draw; t.debugState = st; t.onRefLoaded = () => draw();
     const live = () => ({ guides: st.guides, editable: st.target === 'guides' && !st.guides.locked, wide: st.wide, topReserve: safeTop() + U.TOP_RESERVE_BASE });
     U.touchSurface(touch, {
       transformEnabled: () => !(st.backdrop === 'camera' && !cam.granted) && st.backdrop === 'image',
@@ -674,38 +731,47 @@
         onMode: setMode, onLineCount: (n) => G({ lineCount: clamp(n, T.PERSP.minLines, T.PERSP.maxLines) }), onOpacity: (v) => G({ opacity: clamp(v, T.PERSP.minOpacity, 1) }),
         onCyclePalette: () => G({ paletteIndex: (st.guides.paletteIndex + 1) % T.PERSP.paletteCount }), onToggleParallels: () => G({ showParallels: !st.guides.showParallels }),
         onToggleWideView: () => { st.wide = !st.wide; if (st.wideBtn) st.wideBtn.setActive(st.wide); draw(); }, onToggleLock: () => { st.guides = Object.assign({}, st.guides, { locked: !st.guides.locked }); st.wide = false; updateWideBtn(); draw(); },
-        onReset: () => { const f = T.newGuides(); G({ horizonY: f.horizonY, onePointX: f.onePointX, leftX: f.leftX, rightX: f.rightX, thirdX: f.thirdX, thirdY: f.thirdY }); }
-      }));
+        onReset: () => {
+          const before = st.guides, f = T.newGuides(); G({ horizonY: f.horizonY, onePointX: f.onePointX, leftX: f.leftX, rightX: f.rightX, thirdX: f.thirdX, thirdY: f.thirdY });
+          U.undoToast('Guide positions reset.', () => { st.guides = before; draw(); });
+        }
+      }), null, { light: true });
     }
     function setBackdrop(b) { st.backdrop = b; cam.wanted = b === 'camera'; if (b === 'camera') cam.start(); else cam.stop(); cam.updateGate(); render(); draw(); }
+    function setTarget(k) { st.target = k; if (k === 'shape') st.wide = false; updateWideBtn(); render(); draw(); }
     function render() {
       const sh = st.shape, out = [];
-      if (st.showCard && st.target === 'shape') {
-        out.push(h('div', { class: 'row-head', style: 'display:flex;align-items:center;justify-content:space-between' }, h('b', { style: 'font-size:17px', text: 'Box and circle' }),
-          h('div', null, h('button', { class: 'textbtn', text: 'Remove', onclick: () => { const f = liftShape(Shapes.defaultShape(st.guides.mode)); f.kind = st.shape.kind; st.shape = f; render(); draw(); } }), h('button', { class: 'textbtn', text: 'Done', onclick: () => { st.showCard = false; render(); } }))));
+      // One switch decides what a drag moves; the controls below follow it.
+      out.push(U.chipRow([{ key: 'shape', label: 'Move the shape' }, { key: 'guides', label: 'Move the guides' }], st.target, setTarget));
+      if (st.target === 'shape') {
         out.push(U.chipRow([{ key: 'box', label: 'Box' }, { key: 'circle', label: 'Circle' }], sh.kind, (k) => { st.shape = Object.assign({}, sh, { kind: k }); render(); draw(); }));
         if (sh.kind === 'circle') { out.push(heading('Which surface is the circle on?')); out.push(U.chipRow(['floor', 'wallA', 'wallB'].map((p) => ({ key: p, label: Shapes.planeName(p, st.guides.mode) })), sh.plane, (k) => { st.shape = Object.assign({}, sh, { plane: k }); render(); draw(); })); }
-        out.push(heading('Follows the guides'));
-        out.push(U.chipRow([{ key: 'onePoint', label: '1 point' }, { key: 'twoPoint', label: '2 point' }], st.guides.mode, setMode));
         if (sh.kind === 'box') {
-          out.push(U.toggleRow({ title: 'Circles on the faces', subtitle: 'Draws the true circle inside each face you can see.', on: sh.circlesOnFaces, onToggle: () => { st.shape = Object.assign({}, sh, { circlesOnFaces: !sh.circlesOnFaces }); render(); draw(); } }));
+          out.push(U.toggleRow({ title: 'Circles on the faces', subtitle: 'The true circle inside each face you can see.', on: sh.circlesOnFaces, onToggle: () => { st.shape = Object.assign({}, sh, { circlesOnFaces: !sh.circlesOnFaces }); render(); draw(); } }));
           out.push(U.toggleRow({ title: 'Show hidden edges', subtitle: 'The back edges, as faint dashed lines.', on: sh.showHidden, onToggle: () => { st.shape = Object.assign({}, sh, { showHidden: !sh.showHidden }); render(); draw(); } }));
         }
-        out.push(errTxt(problem() || (!usable() ? 'Shapes need 1-point or 2-point guides. Choose one in Settings.' : null)));
-        out.push(U.note('Drag the ring to move the shape. Drag the dots to change its length, width and height. Close this panel to adjust the vanishing points; the shape follows them. You decide how deep it is, so a box is not necessarily a cube.'));
+        out.push(errTxt(problem() || (!usable() ? 'Shapes need 1-point or 2-point guides. Choose one below.' : null)));
+        out.push(U.help('Drag the ring to move the shape. Drag the dots to change its length, width and height. Switch to Move the guides to adjust the vanishing points; the shape follows them. You decide how deep it is, so a box is not necessarily a cube.'));
+        out.push(U.btn('Reset the shape', 'secondary', () => {
+          const before = st.shape, f = liftShape(Shapes.defaultShape(st.guides.mode)); f.kind = st.shape.kind; st.shape = f; render(); draw();
+          U.undoToast('Shape reset.', () => { st.shape = before; render(); draw(); });
+        }));
       } else {
-        out.push(U.note(st.target === 'shape' ? 'Dragging moves the shape.' : 'Dragging moves the guides.'));
-        out.push(row(U.chipRow([{ key: 'shape', label: 'Shape' }, { key: 'guides', label: 'Guides' }], st.target, (k) => { st.target = k; st.showCard = k === 'shape'; render(); draw(); }), U.btn('Settings', 'secondary', guideSheet)));
-        out.push(U.chipRow([{ key: 'camera', label: 'Camera' }, { key: 'image', label: 'Image' }, { key: 'plain', label: 'Plain' }], st.backdrop, setBackdrop));
-        if (st.backdrop === 'image') out.push(U.btn(ref.canvas ? 'Replace image' : 'Choose image', 'secondary', () => chooseImage(() => draw())));
-        if (st.backdrop === 'camera' && cam.granted) out.push(errTxt(cam.problem));
-        if (!usable()) out.push(U.note('Shapes need 1-point or 2-point guides. Choose one in Settings.', true));
+        out.push(U.note('Drag the tab on the left to move the horizon, and the dots to move the points.'));
+        if (!usable()) out.push(U.note('Shapes need 1-point or 2-point guides.', true));
       }
+      out.push(heading('Guides'));
+      const modeChips = U.chipRow([{ key: 'onePoint', label: '1 point' }, { key: 'twoPoint', label: '2 point' }], st.guides.mode, setMode); modeChips.style.flex = '2';
+      out.push(row(modeChips, U.btn('More…', 'secondary', guideSheet)));
+      out.push(heading('Background'));
+      out.push(U.chipRow([{ key: 'camera', label: 'Camera' }, { key: 'image', label: 'Image' }, { key: 'plain', label: 'Plain' }], st.backdrop, setBackdrop));
+      if (st.backdrop === 'image') out.push(U.btn(ref.canvas ? 'Replace image' : 'Choose image', 'secondary', () => chooseImage(() => { render(); draw(); })));
+      if (st.backdrop === 'camera' && cam.granted) out.push(errTxt(cam.problem));
       t.setPanel(out);
     }
     t.panel.style.maxHeight = '42%'; updateWideBtn(); render(); draw();
   }
 
   home();
-  window.PaintRefDebug = { open: (key) => { const tool = TOOLS.find((x) => x.key === key); openTool(tool.title, tool.run); return current; }, home, get current() { return current; }, ref };
+  window.PaintRefDebug = { open: (key) => { const tool = TOOLS.find((x) => x.key === key); openTool(tool.short || tool.title, tool.run); return current; }, home, get current() { return current; }, ref };
 })();

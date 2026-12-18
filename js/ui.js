@@ -24,22 +24,87 @@
   }
   const $ = (sel, scope) => (scope || document).querySelector(sel);
 
-  let toastTimer = null, toastEl = null;
-  function toast(msg, ms) {
-    if (toastEl) toastEl.remove();
-    toastEl = h('div', { class: 'toast', role: 'status', text: msg, onclick: () => { toastEl && toastEl.remove(); } });
-    document.body.appendChild(toastEl);
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toastEl && toastEl.remove(); toastEl = null; }, ms || 3500);
+  // ---------- Icons (inline SVG, drawn with the current text colour) ----------
+  const ICONS = {
+    image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5.5-5.5L5 19"/>',
+    lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    unlock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.6-1.7"/>',
+    eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    eyeOff: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/>',
+    center: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
+    reset: '<path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v4.5h4.5"/>',
+    guides: '<path d="M2 9h20M12 9L3 21M12 9l9 12M12 9L8.5 21M12 9l3.5 12"/>',
+    measure: '<path d="M4 20L19 5M4 20h11"/><path d="M9.5 20a6 6 0 0 0-1.8-4.3"/>',
+    tools: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
+    trace: '<path d="M4 20l4.2-1L19 8.2 15.8 5 5 15.8z"/><path d="M14 6.8l3.2 3.2"/>',
+    record: '<circle cx="12" cy="12" r="7" fill="currentColor" stroke="none"/>',
+    stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none"/>',
+    more: '<circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/>',
+    back: '<path d="M15 5l-7 7 7 7"/>',
+    wide: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.6v.4"/>',
+    close: '<path d="M6 6l12 12M18 6L6 18"/>',
+    camera: '<path d="M3 8a2 2 0 0 1 2-2h2.5L9 4h6l1.5 2H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/>',
+    download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+    share: '<path d="M12 3v12M8 7l4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/>',
+    trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+    drop: '<path d="M12 3s6 7 6 11.5a6 6 0 0 1-12 0C6 10 12 3 12 3z"/>',
+    values: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 3l18 18M12 12V3h9"/>',
+    palette: '<path d="M12 3a9 9 0 1 0 0 18c1.4 0 2-.9 2-1.9 0-1-.9-1.4-.9-2.4 0-1.2 1-2 2.3-2H18a3 3 0 0 0 3-3C21 6.7 17 3 12 3z"/><circle cx="7.5" cy="11" r="1.2" fill="currentColor"/><circle cx="10" cy="7" r="1.2" fill="currentColor"/><circle cx="15" cy="7.5" r="1.2" fill="currentColor"/>',
+    cube: '<path d="M12 2.5l8.5 4.8v9.4L12 21.5l-8.5-4.8V7.3z"/><path d="M12 12l8.5-4.7M12 12v9.5M12 12L3.5 7.3"/>',
+    head: '<circle cx="12" cy="10" r="7"/><path d="M5 10h14M12 3v14M9 16.5l3 4.5 3-4.5"/>',
+    box: '<path d="M3 8l9-4 9 4-9 4z"/><path d="M3 8v8l9 4 9-4V8M12 12v8"/>',
+    ellipse: '<ellipse cx="12" cy="12" rx="9" ry="4.5"/><path d="M12 5v14M2 12h20" opacity=".5"/>',
+    scale: '<rect x="3" y="8" width="18" height="8" rx="1"/><path d="M7.5 8v8M12 8v8M16.5 8v8"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>'
+  };
+  function icon(name, size) {
+    const s = document.createElement('span'); s.className = 'ico'; s.setAttribute('aria-hidden', 'true');
+    s.innerHTML = '<svg viewBox="0 0 24 24" width="' + (size || 22) + '" height="' + (size || 22) + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[name] || '') + '</svg>';
+    return s;
   }
 
-  // A modal bottom sheet. build(api) returns the nodes to show; api.refresh() rebuilds, api.close() closes.
-  function openSheet(build, onClose) {
-    const backdrop = h('div', { class: 'backdrop' });
-    const sheet = h('div', { class: 'sheet', role: 'dialog' });
-    let open = true;
+  // ---------- Toast (optionally with one action, such as Undo) ----------
+  let toastTimer = null, toastEl = null;
+  function toast(msg, ms, action, o) {
+    if (toastEl) toastEl.remove();
+    const el = h('div', { class: 'toast' + (action ? ' withact' : '') + (o && o.low ? ' low' : ''), role: 'status', onclick: () => el.remove() }, h('span', { text: msg }),
+      action ? h('button', { class: 'toast-act', text: action.label, onclick: (e) => { e.stopPropagation(); el.remove(); action.fn(); } }) : null);
+    toastEl = el; document.body.appendChild(el);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.remove(); if (toastEl === el) toastEl = null; }, ms || (action ? 6000 : 3500));
+  }
+  const undoToast = (msg, restore) => toast(msg, 6000, { label: 'Undo', fn: restore });
+
+  // ---------- Back gesture ----------
+  // Screens and sheets that the Android back gesture (or browser Back) should close register here.
+  // One spare history entry is kept while any of them is open; Back closes the newest one instead of leaving the app.
+  const navLayers = []; let navArmed = false, navIgnore = 0;
+  function navArm() { if (!navArmed) { try { history.pushState({ ptNav: Date.now() }, ''); navArmed = true; } catch (e) { /* ignore */ } } }
+  function navPush(onBack) {
+    const entry = { onBack }; navLayers.push(entry); navArm();
+    return function done() {
+      const i = navLayers.indexOf(entry); if (i < 0) return;
+      navLayers.splice(i, 1);
+      if (!navLayers.length && navArmed) { navArmed = false; navIgnore++; history.back(); }
+    };
+  }
+  window.addEventListener('popstate', () => {
+    navArmed = false;
+    if (navIgnore) { navIgnore--; if (navLayers.length) navArm(); return; }
+    const e = navLayers.pop(); if (e) e.onBack();
+    if (navLayers.length) navArm();
+  });
+
+  // A bottom sheet. build(api) returns the nodes to show; api.refresh() rebuilds, api.close() closes.
+  // o.light: no dimming and a shorter sheet, so the screen above stays visible while you adjust things.
+  function openSheet(build, onClose, o) {
+    o = o || {};
+    const backdrop = h('div', { class: 'backdrop' + (o.light ? ' clear' : '') });
+    const sheet = h('div', { class: 'sheet' + (o.light ? ' short' : ''), role: 'dialog', 'aria-modal': 'true', tabindex: '-1' });
+    let open = true, navDone = null;
     const api = {
-      close() { if (!open) return; open = false; backdrop.remove(); sheet.remove(); if (onClose) onClose(); },
+      close() { if (!open) return; open = false; backdrop.remove(); sheet.remove(); document.removeEventListener('keydown', onKey); if (navDone) navDone(); if (onClose) onClose(); },
       refresh() {
         if (!open) return;
         const top = sheet.scrollTop;
@@ -47,12 +112,47 @@
         sheet.scrollTop = top;
       }
     };
+    const onKey = (e) => { if (e.key === 'Escape') api.close(); };
     backdrop.addEventListener('click', api.close);
+    document.addEventListener('keydown', onKey);
     document.body.append(backdrop, sheet);
     api.refresh();
+    navDone = navPush(() => api.close());
+    try { sheet.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
     return api;
   }
   const sheetHead = (title, api) => h('div', { class: 'row-head' }, h('h2', { text: title }), h('button', { class: 'textbtn', text: 'Done', onclick: api.close }));
+
+  // ---------- Help text: hidden until the ⓘ button in the top bar is switched on ----------
+  const HELP_KEY = 'pt.showHelp';
+  function applyHelp() { document.documentElement.classList.toggle('show-help', !!Store.get(HELP_KEY, false)); }
+  const help = (text) => h('div', { class: 'note help', text });
+  function helpButton() {
+    const on = () => !!Store.get(HELP_KEY, false);
+    const b = h('button', { class: 'iconbtn helpbtn', 'aria-label': 'Show explanations', 'aria-pressed': String(on()) }, icon('info'));
+    b.classList.toggle('on', on());
+    b.addEventListener('click', () => {
+      const v = !on(); Store.set(HELP_KEY, v); applyHelp(); b.classList.toggle('on', v); b.setAttribute('aria-pressed', String(v));
+      toast(v ? 'Explanations shown in the panels.' : 'Explanations hidden. Tap ⓘ to show them again.', 2500);
+    });
+    return b;
+  }
+
+  // ---------- Collapsible bottom panel ----------
+  // Adds a grab bar to a .panel: tap it or swipe down to tuck the panel away, tap or swipe up to bring it back.
+  function panelHandle(panel, onChange) {
+    const label = h('span', { class: 'phl', text: 'Show controls' });
+    const bar = h('button', { class: 'phandle', 'aria-label': 'Hide controls', 'aria-expanded': 'true' }, h('span', { class: 'pill' }), label);
+    const set = (c) => { panel.classList.toggle('collapsed', c); bar.setAttribute('aria-label', c ? 'Show controls' : 'Hide controls'); bar.setAttribute('aria-expanded', String(!c)); if (onChange) onChange(c); };
+    let y0 = null;
+    bar.addEventListener('pointerdown', (e) => { y0 = e.clientY; });
+    bar.addEventListener('pointerup', (e) => {
+      if (y0 === null) return; const dy = e.clientY - y0; y0 = null;
+      if (dy > 24) set(true); else if (dy < -24) set(false); else set(!panel.classList.contains('collapsed'));
+    });
+    bar.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); set(!panel.classList.contains('collapsed')); } });
+    bar.set = set; return bar;
+  }
 
   // ---------- Controls ----------
   function sliderRow(o) {
@@ -65,12 +165,17 @@
     return row;
   }
   function toggleRow(o) {
-    return h('div', { class: 'toggle-row', role: 'switch', 'aria-checked': String(!!o.on), tabindex: 0, onclick: o.onToggle },
+    return h('div', { class: 'toggle-row', role: 'switch', 'aria-checked': String(!!o.on), tabindex: 0, onclick: o.onToggle,
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); o.onToggle(); } } },
       h('div', { class: 't' }, h('b', { text: o.title }), o.subtitle ? h('span', { text: o.subtitle }) : null),
       h('div', { class: 'switch' + (o.on ? ' on' : '') }));
   }
   function chipRow(items, selected, onPick) {
-    return h('div', { class: 'chips' }, items.map((it) => h('button', { class: 'chip' + (it.key === selected ? ' sel' : ''), disabled: it.disabled, text: it.label, onclick: () => onPick(it.key) })));
+    return h('div', { class: 'chips', role: 'radiogroup' }, items.map((it) => h('button', { class: 'chip' + (it.key === selected ? ' sel' : ''), role: 'radio', 'aria-checked': String(it.key === selected), disabled: it.disabled, text: it.label, onclick: () => onPick(it.key) })));
+  }
+  // On/off chips (several can be on at once). They look different from pick-one chips: outlined, with a tick.
+  function toggleChip(label, on, onclick, style) {
+    return h('button', { class: 'chip tog' + (on ? ' on' : ''), role: 'checkbox', 'aria-checked': String(!!on), style, onclick }, on ? icon('check', 16) : null, h('span', { text: label }));
   }
   const note = (text, err) => h('div', { class: 'note' + (err ? ' err' : ''), text });
   const btn = (text, kind, onclick, disabled) => h('button', { class: 'btn ' + (kind || 'secondary'), text, onclick, disabled });
@@ -131,11 +236,11 @@
   function permissionPane(camera, why, retry) {
     const denied = camera.status === 'denied';
     return h('div', { class: 'permission' },
-      h('div', { style: 'font-size:56px', text: '📷' }),
+      h('div', { class: 'bigicon' }, icon('camera', 48)),
       h('h1', { text: 'This tool needs your camera' }),
       h('p', { text: why + ' The camera view stays on your phone. Nothing is recorded or uploaded.' }),
       camera.problem ? h('p', { style: 'color:var(--error)', text: camera.problem }) : null,
-      denied ? h('p', { style: 'color:var(--text)', text: 'Camera access was blocked. On iPhone: Settings ▸ Safari ▸ Camera (or tap “aA” in the address bar ▸ Website Settings ▸ Camera ▸ Allow), then reload the page.' }) : null,
+      denied ? h('p', { style: 'color:var(--text)', text: 'Camera access was blocked. In Chrome on Android: tap the icon left of the address (or ⋮ ▸ Settings ▸ Site settings ▸ Camera), allow the camera for this site, then reload. On iPhone: Settings ▸ Safari ▸ Camera.' }) : null,
       h('button', { class: 'btn primary', text: denied ? 'Try again' : 'Allow camera', onclick: retry }));
   }
 
@@ -291,9 +396,10 @@
   function guideSheetBody(sheet, a) {
     const g = a.guides(), pal = palette(g), out = [sheetHead('Perspective guides', sheet)];
     out.push(chipRow(T.PERSP.modes.map((m) => ({ key: m, label: T.PERSP.labels[m] })), g.mode, (m) => { a.onMode(m); sheet.refresh(); }));
-    out.push(note(MODE_TEXT[g.mode]));
+    out.push(g.mode === 'off' ? note(MODE_TEXT[g.mode]) : help(MODE_TEXT[g.mode]));
     if (g.mode === 'off') return out;
-    out.push(note('Drag the tab on the left edge to move the horizon, and drag the dots to move the vanishing points. A hollow dot at the screen edge is a point that lies off-screen: use Wide view to reach it.'));
+    out.push(note('Drag the tab on the left to move the horizon, and the dots to move the points.'));
+    out.push(help('A hollow dot at the screen edge is a point that lies off-screen: use Wide view to reach it.'));
     out.push(sliderRow({ label: 'Lines', value: g.lineCount, min: T.PERSP.minLines, max: T.PERSP.maxLines, step: 1, format: String, onInput: (v) => a.onLineCount(Math.round(v)) }));
     out.push(sliderRow({ label: 'Opacity', value: g.opacity, min: T.PERSP.minOpacity, max: 1, format: pct, onInput: a.onOpacity }));
     out.push(h('div', { style: 'display:flex;align-items:center;gap:8px;min-height:44px' },
@@ -306,7 +412,8 @@
     out.push(toggleRow({ title: 'Lock guides', subtitle: 'Hides the dots so nothing moves while you draw. The guides keep their place on the screen, so you can point the camera at your paper and keep using them.', on: g.locked, onToggle: () => { a.onToggleLock(); sheet.refresh(); } }));
     if (a.onEdgeTarget) {
       out.push(h('h3', { text: 'Set a point from a real edge' }));
-      out.push(note('Pick a point, then drag a finger along a real edge in the scene (a roofline, a kerb, a building corner). The point moves to where that edge meets the horizon, so you never need to hunt for it off-screen. The vertical point needs two edges.'));
+      out.push(note('Pick a point, then drag a finger along a matching edge in the scene.'));
+      out.push(help('Use a roofline, a kerb or a building corner. The point moves to where that edge meets the horizon, so you never need to hunt for it off-screen. The vertical point needs two edges.'));
       out.push(h('div', { class: 'chips' }, T.activeHandles(g).filter((x) => x !== 'horizon').map((x) => h('button', { class: 'chip', style: 'color:var(--primary);min-height:48px', text: edgeTargetLabel(x, g.mode), onclick: () => a.onEdgeTarget(x) }))));
     }
     out.push(btn('Reset guide positions', 'secondary', () => { a.onReset(); sheet.refresh(); }));
@@ -315,7 +422,8 @@
 
   // A draggable round button. pos = {x,y} as fractions of the container; calls onMove / onTap.
   function movableButton(container, o) {
-    const b = h('div', { class: 'wide-btn', role: 'button', 'aria-label': o.label, text: o.icon });
+    const b = h('div', { class: 'wide-btn', role: 'button', tabindex: 0, 'aria-label': o.label }, icon(o.icon || 'wide'));
+    b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); o.onTap(); } });
     let start = null, moved = false;
     const place = () => { b.style.left = (o.pos.x * container.clientWidth) + 'px'; b.style.top = (o.pos.y * container.clientHeight) + 'px'; };
     b.addEventListener('pointerdown', (e) => { b.setPointerCapture(e.pointerId); start = { x: e.clientX, y: e.clientY }; moved = false; e.preventDefault(); e.stopPropagation(); });
@@ -398,8 +506,64 @@
     async getBlob(name, key) {
       const db = await Store._db(name); if (!db) return null;
       return new Promise((res) => { try { const rq = db.transaction('kv').objectStore('kv').get(key); rq.onsuccess = () => res(rq.result || null); rq.onerror = () => res(null); } catch (e) { res(null); } });
+    },
+    async deleteBlob(name, key) {
+      const db = await Store._db(name); if (!db) return false;
+      return new Promise((res) => { try { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').delete(key); tx.oncomplete = () => res(true); tx.onerror = () => res(false); } catch (e) { res(false); } });
     }
   };
+
+  // The reference picture, shared by TraceView and PaintRef and kept between visits (same site, same storage).
+  const RefImage = {
+    async save(canvas, type) { const b = await canvasToBlob(canvas, type === 'image/png' ? 'image/png' : 'image/jpeg'); if (b) await Store.putBlob('traceview', 'last', b); },
+    async load() { const blob = await Store.getBlob('traceview', 'last'); return blob ? canvasFromBlob(blob) : null; }
+  };
+
+  // ---------- Video recording of a camera stream (video only, no sound) ----------
+  class VideoRecorder {
+    static supported() { return typeof MediaRecorder !== 'undefined'; }
+    static pickType() {
+      const list = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+      for (const m of list) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) { /* ignore */ } }
+      return '';
+    }
+    constructor(stream, bitsPerSecond) {
+      this.type = VideoRecorder.pickType(); this.chunks = []; this.bytes = 0; this.startedAt = 0; this.elapsed = 0; this.onData = null; this.onError = null;
+      const opts = { videoBitsPerSecond: bitsPerSecond }; if (this.type) opts.mimeType = this.type;
+      this.rec = new MediaRecorder(new MediaStream(stream.getVideoTracks()), opts);
+      this.rec.ondataavailable = (e) => { if (e.data && e.data.size) { this.chunks.push(e.data); this.bytes += e.data.size; if (this.onData) this.onData(); } };
+      this.rec.onerror = (e) => { if (this.onError) this.onError(e); };
+    }
+    start() { this.rec.start(1000); this.startedAt = performance.now(); }
+    get seconds() { return this.rec.state === 'inactive' ? this.elapsed : (performance.now() - this.startedAt) / 1000; }
+    get recording() { return this.rec.state !== 'inactive'; }
+    stop() {
+      return new Promise((res) => {
+        const finish = () => { this.elapsed = (performance.now() - this.startedAt) / 1000; res(this.result()); };
+        if (this.rec.state === 'inactive') { res(this.result()); return; }
+        this.rec.onstop = finish;
+        try { this.rec.stop(); } catch (e) { finish(); }
+      });
+    }
+    result() {
+      if (!this.chunks.length) return null;
+      const type = (this.rec.mimeType || this.type || 'video/webm').split(';')[0];
+      return { blob: new Blob(this.chunks, { type }), type, ext: type.includes('mp4') ? 'mp4' : 'webm', seconds: this.elapsed };
+    }
+  }
+  const clock = (s) => { s = Math.max(0, Math.floor(s)); const m = Math.floor(s / 60), hr = Math.floor(m / 60); const two = (n) => String(n).padStart(2, '0'); return (hr ? hr + ':' + two(m % 60) : m) + ':' + two(s % 60); };
+  const megabytes = (b) => (b < 1e6 ? (b / 1e6).toFixed(1) : String(Math.round(b / 1e6))) + ' MB';
+  // Saves a file to the device's Downloads (Chrome on Android shows it in Files and usually in the gallery).
+  function downloadBlob(blob, name) {
+    const url = URL.createObjectURL(blob), a = h('a', { href: url, download: name, style: 'display:none' });
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  async function shareBlob(blob, name) {
+    const file = new File([blob], name, { type: blob.type });
+    if (!navigator.canShare || !navigator.canShare({ files: [file] })) return 'unsupported';
+    try { await navigator.share({ files: [file], title: name }); return 'shared'; } catch (e) { return e && e.name === 'AbortError' ? 'cancelled' : 'failed'; }
+  }
+  const canShareFiles = () => { try { return !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'x.mp4', { type: 'video/mp4' })] })); } catch (e) { return false; } };
 
   // ---------- Misc ----------
   let wakeLock = null;
@@ -415,9 +579,12 @@
   }
   function registerServiceWorker() { if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {}); }
 
+  applyHelp();
+
   root.UI = {
-    h, $, toast, openSheet, sheetHead, sliderRow, toggleRow, chipRow, note, btn, pct, Camera, permissionPane, touchSurface,
+    h, $, icon, toast, undoToast, navPush, openSheet, sheetHead, help, helpButton, panelHandle, sliderRow, toggleRow, chipRow, toggleChip, note, btn, pct, Camera, permissionPane, touchSurface,
     fitCanvas, circlePath, PALETTES, palette, drawGuides, claimGuide, edgeTargetLabel, guideSheetBody, movableButton, TOP_RESERVE_BASE, MARKER_INSET,
-    loadImageFile, canvasToBlob, canvasFromBlob, canvasPixels, pixelsToCanvas, averageAround, pickFile, Store, keepAwake, blockPageZoom, registerServiceWorker
+    loadImageFile, canvasToBlob, canvasFromBlob, canvasPixels, pixelsToCanvas, averageAround, pickFile, Store, RefImage, keepAwake, blockPageZoom, registerServiceWorker,
+    VideoRecorder, clock, megabytes, downloadBlob, shareBlob, canShareFiles
   };
 })(window);

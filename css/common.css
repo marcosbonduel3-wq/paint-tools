@@ -103,3 +103,64 @@ img.preview { width: 100%; max-height: 52vh; object-fit: contain; background: #6
 .strip > div.near { outline: 3px solid #4DD0C4; outline-offset: -3px; }
 .hint { color: var(--primary); font-size: 15px; }
 .msg { color: var(--text); font-size: 15px; }
+
+/* ---- icons ---- */
+.ico { display: inline-grid; place-items: center; line-height: 0; }
+.toolbtn .ic { display: grid; place-items: center; }
+.pillbtn { display: inline-flex; align-items: center; gap: 6px; }
+.badge .ico { flex: none; }
+.bigicon { color: var(--primary); }
+.empty .bigicon { display: grid; place-items: center; }
+
+/* ---- readability ---- */
+.toolbtn { font-size: 12px; }
+.swcap { font-size: 12px; }
+.note { font-size: 14px; }
+button:focus-visible, [role=switch]:focus-visible, .wide-btn:focus-visible, .sheet:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.sheet:focus { outline: none; }
+@media (prefers-reduced-motion: reduce) { .sheet { animation: none; } .spinner { animation-duration: 2.4s; } }
+
+/* ---- toast with an action ---- */
+.toast { pointer-events: auto; width: max-content; max-width: 86%; }
+.toast.low { top: calc(128px + var(--sat)); }
+.toast.withact { display: flex; align-items: center; gap: 12px; text-align: left; }
+.toast-act { color: var(--primary); font-weight: 600; min-height: 40px; padding: 0 6px; flex: none; }
+
+/* ---- light sheet: no dimming, shorter, so the screen above stays visible ---- */
+.backdrop.clear { background: transparent; }
+.sheet.short { max-height: 50%; box-shadow: 0 -4px 18px rgba(0,0,0,.45); }
+
+/* ---- explanations, shown only when the ⓘ button is on ---- */
+html:not(.show-help) .help { display: none !important; }
+.helpbtn { color: var(--text2); }
+.helpbtn.on { color: var(--primary); background: rgba(0,80,74,.55); }
+
+/* ---- collapsible panel ---- */
+.phandle { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 28px; margin: -6px 0 2px; touch-action: none; color: var(--text2); font-size: 13px; }
+.phandle .pill { width: 40px; height: 5px; border-radius: 3px; background: var(--surface-var); }
+.phandle .phl { display: none; }
+.panel.collapsed { padding-bottom: calc(6px + var(--sab)); }
+.panel.collapsed > :not(.phandle) { display: none !important; }
+.panel.collapsed .phandle .phl { display: inline; }
+.panel .hint { position: sticky; top: -12px; z-index: 1; background: rgb(20,33,31); padding: 6px 0; }
+
+/* ---- on/off chips: outlined with a tick, unlike pick-one chips ---- */
+.chip.tog { font-size: 14px; padding: 4px 6px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; color: var(--text2); }
+.chip.tog.on { background: transparent; border-color: var(--primary); color: var(--primary); }
+
+/* ---- recording ---- */
+.iconbtn.rec { color: #FF5252; }
+.iconbtn.rec.on { background: rgba(255,82,82,.18); }
+.badge.recbadge { background: rgba(140,29,24,.9); font-weight: 600; font-variant-numeric: tabular-nums; }
+.recdot { width: 10px; height: 10px; border-radius: 50%; background: #FF5252; flex: none; animation: blink 1.2s steps(2, start) infinite; }
+@keyframes blink { to { visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) { .recdot { animation: none; } }
+video.recpreview { width: 100%; max-height: 40vh; background: #000; border-radius: 12px; }
+.btn .ico { margin-right: 8px; }
+.btn.danger { color: var(--error); border: 1px solid rgba(255,180,171,.4); }
+.exitbtn { min-height: 44px; padding: 0 14px; border-radius: 22px; font-weight: 600; color: #fff; }
+
+/* ---- PaintRef home cards with icons ---- */
+.card.withicon { display: flex; align-items: center; gap: 14px; }
+.card .cic { width: 42px; height: 42px; border-radius: 12px; background: var(--primary-container); color: var(--primary); display: grid; place-items: center; flex: none; }
+.card .ctext { min-width: 0; }
