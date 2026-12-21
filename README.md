@@ -41,6 +41,17 @@ The red **●** button in TraceView's top bar (also shown in tracing mode) recor
 - There is no sound.
 - Videos are MP4 when the browser can make MP4 (recent Chrome can), otherwise WebM.
 
+## Curved (fisheye) perspective
+
+Guides ▸ **Curved** draws curvilinear perspective, the wide-angle style used by urban sketchers such as Paul Heaston: straight edges bow into curves so a whole room or street fits on one page.
+
+- **5 point (wall)**: you face a wall straight on. Edges going away from you meet at the centre; the rest curve to points left, right, above and below, on the dotted circle of vision.
+- **4 point (corner)**: you face a corner. Two points on the horizon, plus one above and one below.
+- Drag the **white dot** to move the view, and the **tab** to tilt it: the horizon goes below the centre and smiles when you look up, above and frowns when you look down. In 4 point, drag the **coloured dot** to turn the corner.
+- **Lens** sets how much of the scene fits across the screen (120°–240°). Around 180° puts the side points at the edges of the page.
+- The guides use an equidistant fisheye projection, so every curve is the true path of a straight edge. Lines stop a little past the circle of vision, so nothing behind you is drawn.
+- Curved guides appear in PaintRef's guide sheet too, but Box and circle needs 1 or 2 point guides.
+
 ## Getting around
 
 - **Back gesture**: closes the open sheet, leaves tracing mode or a tool, and in PaintRef returns to the list of tools.

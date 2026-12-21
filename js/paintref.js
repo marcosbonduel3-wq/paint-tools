@@ -730,9 +730,10 @@
         guides: () => st.guides, wide: () => st.wide,
         onMode: setMode, onLineCount: (n) => G({ lineCount: clamp(n, T.PERSP.minLines, T.PERSP.maxLines) }), onOpacity: (v) => G({ opacity: clamp(v, T.PERSP.minOpacity, 1) }),
         onCyclePalette: () => G({ paletteIndex: (st.guides.paletteIndex + 1) % T.PERSP.paletteCount }), onToggleParallels: () => G({ showParallels: !st.guides.showParallels }),
+        onChange: (p) => G(p),
         onToggleWideView: () => { st.wide = !st.wide; if (st.wideBtn) st.wideBtn.setActive(st.wide); draw(); }, onToggleLock: () => { st.guides = Object.assign({}, st.guides, { locked: !st.guides.locked }); st.wide = false; updateWideBtn(); draw(); },
         onReset: () => {
-          const before = st.guides, f = T.newGuides(); G({ horizonY: f.horizonY, onePointX: f.onePointX, leftX: f.leftX, rightX: f.rightX, thirdX: f.thirdX, thirdY: f.thirdY });
+          const before = st.guides, f = T.newGuides(); G({ horizonY: f.horizonY, onePointX: f.onePointX, leftX: f.leftX, rightX: f.rightX, thirdX: f.thirdX, thirdY: f.thirdY, curveX: f.curveX, curveY: f.curveY, turn: f.turn });
           U.undoToast('Guide positions reset.', () => { st.guides = before; draw(); });
         }
       }), null, { light: true });

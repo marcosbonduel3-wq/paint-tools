@@ -40,14 +40,16 @@
     maxDragGain: 25, minEdgeSlope: 0.05, minEdgeConvergence: 0.02,
     minCoord: -2, maxCoord: 3, wideViewScale: 0.2,
     minLines: 4, maxLines: 40, minOpacity: 0.1, paletteCount: 4,
-    modes: ['off', 'onePoint', 'twoPoint', 'threePoint'],
-    labels: { off: 'Off', onePoint: '1 point', twoPoint: '2 point', threePoint: '3 point' },
+    modes: ['off', 'onePoint', 'twoPoint', 'threePoint', 'curved'],
+    labels: { off: 'Off', onePoint: '1 point', twoPoint: '2 point', threePoint: '3 point', curved: 'Curved' },
     clampCoord: (v) => clamp(v, -2, 3)
   };
   function newGuides() {
     return {
       mode: 'off', horizonY: 0.45, onePointX: 0.5, leftX: -0.5, rightX: 1.5, thirdX: 0.5, thirdY: -1.5,
-      lineCount: 12, opacity: 0.7, paletteIndex: 0, locked: false, showParallels: false
+      lineCount: 12, opacity: 0.7, paletteIndex: 0, locked: false, showParallels: false,
+      // Curved (fisheye) guides: 'five' faces a wall, 'four' faces a corner. fov = degrees across the screen width.
+      curve: 'five', fov: 180, turn: 45, curveX: 0.5, curveY: 0.45
     };
   }
   function activeHandles(g) {
@@ -55,10 +57,16 @@
       case 'onePoint': return ['horizon', 'vp1'];
       case 'twoPoint': return ['horizon', 'vp1', 'vp2'];
       case 'threePoint': return ['horizon', 'vp1', 'vp2', 'vp3'];
+      case 'curved': return g.curve === 'four' ? ['horizon', 'vp1', 'vp2'] : ['horizon', 'vp1'];
       default: return [];
     }
   }
   function handlePos(g, h, w, ht) {
+    if (g.mode === 'curved') {
+      if (h === 'vp1') return { x: g.curveX * w, y: g.curveY * ht };
+      if (h === 'vp2') { const c = curveSetup(g, w, ht), q = c.project(c.dirs.a); return { x: q.x, y: q.y }; }
+      return { x: w / 2, y: g.horizonY * ht };
+    }
     switch (h) {
       case 'horizon': return { x: w / 2, y: g.horizonY * ht };
       case 'vp1': return { x: (g.mode === 'onePoint' ? g.onePointX : g.leftX) * w, y: g.horizonY * ht };
@@ -94,12 +102,20 @@
       if (d <= bestD) { best = hd; bestD = d; }
     }
     if (best) return best;
+    if (g.mode === 'curved') { const y = curveHorizonY(g, w, h, px); return y !== null && Math.abs(py - y) <= horizonBand ? 'horizon' : null; }
     if (g.mode !== 'off' && Math.abs(py - g.horizonY * h) <= horizonBand) return 'horizon';
     return null;
   }
   function dragged(g, h, dxPx, dyPx, w, ht) {
     if (w <= 0 || ht <= 0) return g;
     const dx = dxPx / w, dy = dyPx / ht, s = Object.assign({}, g), cc = PERSP.clampCoord;
+    if (g.mode === 'curved') {
+      const c = curveSetup(g, w, ht), lim = CURVE.maxTiltDeg * Math.PI / 180 * c.f / ht;
+      if (h === 'horizon') s.horizonY = clamp(g.horizonY + dy, g.curveY - lim, g.curveY + lim);
+      else if (h === 'vp1') { s.curveX = clamp(g.curveX + dx, -0.5, 1.5); s.curveY = clamp(g.curveY + dy, -0.5, 1.5); s.horizonY = g.horizonY + (s.curveY - g.curveY); }
+      else if (h === 'vp2') s.turn = clamp((g.turn === undefined ? 45 : g.turn) - dxPx / c.f * 180 / Math.PI, CURVE.minTurn, CURVE.maxTurn);
+      return s;
+    }
     if (h === 'horizon') s.horizonY = cc(g.horizonY + dy);
     else if (h === 'vp1') { if (g.mode === 'onePoint') s.onePointX = cc(g.onePointX + dx); else s.leftX = cc(g.leftX + dx); }
     else if (h === 'vp2') s.rightX = cc(g.rightX + dx);
@@ -117,7 +133,7 @@
   function pointFromEdge(g, h, ax, ay, bx, by, w, ht) {
     if (w <= 0 || ht <= 0) return null;
     if (h !== 'vp1' && h !== 'vp2') return null;
-    if (!activeHandles(g).includes(h)) return null;
+    if (g.mode === 'curved' || !activeHandles(g).includes(h)) return null;
     const dy = by - ay, len = hyp(bx - ax, dy);
     if (len < 1 || Math.abs(dy) < PERSP.minEdgeSlope * len) return null;
     const x = ax + (g.horizonY * ht - ay) * (bx - ax) / dy;
@@ -138,6 +154,79 @@
     s.thirdY = PERSP.clampCoord((e1.ay + t * d1y) / ht);
     return s;
   }
+  // ---------- Curved (fisheye / curvilinear) guides ----------
+  // A fisheye view: a direction at angle θ from the centre of view lands at distance f·θ from the centre on screen
+  // (equidistant projection), so straight edges in the scene become curves. Each family of parallel edges is a set
+  // of great circles through its pair of vanishing points; drawing those gives the curved grid.
+  const CURVE = { minFov: 120, maxFov: 240, minTurn: 5, maxTurn: 85, maxTiltDeg: 75, maxTheta: 110 * Math.PI / 180 }; // curves stop 20° past the circle of vision, so nothing behind you is drawn
+  const vNorm = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+  const vCross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const vDot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  function curveSetup(g, w, ht) {
+    const fov = clamp(g.fov || 180, CURVE.minFov, CURVE.maxFov) * Math.PI / 180;
+    const f = (w / 2) / (fov / 2), cx = g.curveX * w, cy = g.curveY * ht;
+    const maxTilt = CURVE.maxTiltDeg * Math.PI / 180, pitch = clamp((g.horizonY * ht - cy) / f, -maxTilt, maxTilt);
+    const turn = (g.curve === 'four' ? clamp(g.turn === undefined ? 45 : g.turn, CURVE.minTurn, CURVE.maxTurn) : 0) * Math.PI / 180;
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    // World: x right, y up, z ahead (level). Looking up by `pitch` (positive when the horizon is below the centre).
+    function project(p) {
+      const xc = p[0], yc = p[1] * cp - p[2] * sp, zc = p[1] * sp + p[2] * cp;
+      const theta = Math.acos(clamp(zc, -1, 1)), rho = Math.hypot(xc, yc);
+      if (rho < 1e-9) return { x: cx, y: cy, theta };
+      return { x: cx + f * theta * xc / rho, y: cy - f * theta * yc / rho, theta };
+    }
+    // a: edges going to the left point (straight ahead in 5-point), b: edges at right angles to them, c: verticals.
+    const dirs = { a: [-Math.sin(turn), 0, Math.cos(turn)], b: [Math.cos(turn), 0, Math.sin(turn)], c: [0, 1, 0] };
+    return { f, cx, cy, pitch, turn, fov, project, dirs };
+  }
+  // `count` curves through the vanishing points of direction d, as screen polylines split where they run behind the viewer.
+  function curveFamily(c, d, count, steps) {
+    steps = steps || 240;
+    let a = [0, 0, 1]; if (Math.abs(vDot(a, d)) > 0.95) a = [0, 1, 0];
+    const k = vDot(a, d); a = vNorm([a[0] - k * d[0], a[1] - k * d[1], a[2] - k * d[2]]);
+    const b = vCross(d, a), out = [];
+    for (let i = 0; i < count; i++) {
+      const psi = Math.PI * i / count, cs = Math.cos(psi), sn = Math.sin(psi);
+      const e = [a[0] * cs + b[0] * sn, a[1] * cs + b[1] * sn, a[2] * cs + b[2] * sn];
+      out.push(...curvePolylines(c, (t) => [d[0] * Math.cos(t) + e[0] * Math.sin(t), d[1] * Math.cos(t) + e[1] * Math.sin(t), d[2] * Math.cos(t) + e[2] * Math.sin(t)], steps));
+    }
+    return out;
+  }
+  function curvePolylines(c, at, steps) {
+    const lines = []; let cur = [];
+    for (let k = 0; k <= steps; k++) {
+      const q = c.project(at(2 * Math.PI * k / steps));
+      if (q.theta > CURVE.maxTheta) { if (cur.length > 1) lines.push(cur); cur = []; continue; }
+      cur.push(q);
+    }
+    if (cur.length > 1) lines.push(cur);
+    return lines;
+  }
+  // The horizon: every level direction.
+  function curveHorizon(c, steps) { return curvePolylines(c, (t) => [Math.sin(t), 0, Math.cos(t)], steps || 240); }
+  // Vanishing points of the three edge directions (both ends), with the screen point of each.
+  function curveVanishingPoints(c) {
+    const out = [];
+    for (const key of ['a', 'b', 'c']) for (const sgn of [1, -1]) {
+      const d = c.dirs[key], q = c.project([d[0] * sgn, d[1] * sgn, d[2] * sgn]);
+      if (q.theta <= CURVE.maxTheta) out.push({ family: key, x: q.x, y: q.y });
+    }
+    return out;
+  }
+  // Height of the curved horizon at screen x (null if it doesn't cross there).
+  function curveHorizonY(g, w, ht, x) {
+    const c = curveSetup(g, w, ht);
+    let best = null, bestD = Infinity;
+    for (const pl of curveHorizon(c, 360)) for (let i = 1; i < pl.length; i++) {
+      const p = pl[i - 1], q = pl[i];
+      if ((p.x - x) * (q.x - x) <= 0 && p.x !== q.x) {
+        const y = p.y + (q.y - p.y) * (x - p.x) / (q.x - p.x), d = Math.abs(y - c.cy);
+        if (d < bestD) { best = y; bestD = d; } // the crossing nearest the centre is the visible one
+      }
+    }
+    return best;
+  }
+
   // Directions (radians) of `count` lines radiating from a vanishing point over a w x h screen.
   function rayAngles(vx, vy, w, h, count) {
     if (count <= 0 || w <= 0 || h <= 0) return [];
@@ -271,7 +360,7 @@
 
   const api = {
     clamp, hyp, Opacity, MIN_SCALE, MAX_SCALE, newTransform, normalizeDegrees, applyGesture,
-    PERSP, newGuides, activeHandles, handlePos, showsAsMarker, markerPos, hitTest, dragged, dragGain,
+    PERSP, CURVE, curveSetup, curveFamily, curveHorizon, curveHorizonY, curveVanishingPoints, newGuides, activeHandles, handlePos, showsAsMarker, markerPos, hitTest, dragged, dragGain,
     pointFromEdge, thirdPointFromEdges, rayAngles, TILT, tiltRead,
     measureRead, angleBetween, lengthRatio, describeLine, boxBlur, outline
   };

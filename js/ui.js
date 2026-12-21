@@ -330,6 +330,11 @@
     ctx.save();
     ctx.translate(w / 2, hh / 2); ctx.scale(vs, vs); ctx.translate(-w / 2, -hh / 2);
     if (o.wide) { ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.lineWidth = 2 / vs; ctx.strokeRect(0, 0, w, hh); }
+    if (g.mode === 'curved') {
+      drawCurved(ctx, w, hh, g, pal, lw, alpha, vs);
+      if (o.showHandles) drawHandles(ctx, w, hh, g, o, pal, vs);
+      ctx.restore(); return;
+    }
     if (g.showParallels && g.mode !== 'threePoint') {
       const n = Math.max(Math.floor(g.lineCount / 2), 3); ctx.strokeStyle = withAlpha(pal.horizon, alpha * 0.5); ctx.lineWidth = lw;
       for (let i = 1; i <= n; i++) { const x = w * i / (n + 1); line(ctx, x, -3 * hh, x, 4 * hh); }
@@ -348,13 +353,36 @@
     if (o.showHandles) drawHandles(ctx, w, hh, g, o, pal, vs);
     ctx.restore();
   }
+  // Curved (fisheye) guides: three families of curves, the curved horizon, the circle of vision and the vanishing points.
+  function drawCurved(ctx, w, hh, g, pal, lw, alpha, vs) {
+    const c = T.curveSetup(g, w, hh);
+    const stroke = (lines) => { ctx.beginPath(); for (const pl of lines) { ctx.moveTo(pl[0].x, pl[0].y); for (let i = 1; i < pl.length; i++) ctx.lineTo(pl[i].x, pl[i].y); } ctx.stroke(); };
+    // The circle of vision: everything up to 90° from the centre. The side and top/bottom points sit on it.
+    ctx.strokeStyle = 'rgba(255,255,255,' + (alpha * 0.35) + ')'; ctx.lineWidth = lw; ctx.setLineDash([4 / vs, 6 / vs]);
+    circlePath(ctx, c.cx, c.cy, c.f * Math.PI / 2); ctx.stroke(); ctx.setLineDash([]);
+    const n = g.lineCount;
+    ctx.lineWidth = lw;
+    ctx.strokeStyle = withAlpha(pal.vp3, alpha); stroke(T.curveFamily(c, c.dirs.c, n));
+    ctx.strokeStyle = withAlpha(pal.vp2, alpha); stroke(T.curveFamily(c, c.dirs.b, n));
+    ctx.strokeStyle = withAlpha(pal.vp1, alpha); stroke(T.curveFamily(c, c.dirs.a, n));
+    ctx.strokeStyle = withAlpha(pal.horizon, Math.min(1, alpha + 0.15)); ctx.lineWidth = lw * 1.6; ctx.setLineDash([14 / vs, 8 / vs]);
+    stroke(T.curveHorizon(c)); ctx.setLineDash([]);
+    const col = { a: pal.vp1, b: pal.vp2, c: pal.vp3 };
+    for (const v of T.curveVanishingPoints(c)) {
+      circlePath(ctx, v.x, v.y, 6 / vs); ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fill();
+      circlePath(ctx, v.x, v.y, 4 / vs); ctx.fillStyle = col[v.family]; ctx.fill();
+    }
+  }
   function drawHandles(ctx, w, hh, g, o, pal, vs) {
-    const r = HANDLE_R / vs, ring = 2.5 / vs, outline = 'rgba(0,0,0,.55)', hy = g.horizonY * hh, tw = 44 / vs, th = 22 / vs, tx = 4 / vs;
+    const r = HANDLE_R / vs, ring = 2.5 / vs, outline = 'rgba(0,0,0,.55)', tw = 44 / vs, th = 22 / vs, tx = 4 / vs;
+    // In curved mode the horizon bends, so the tab sits where the curve meets the left edge.
+    const curvedY = g.mode === 'curved' ? T.curveHorizonY(g, w, hh, tx + tw / 2) : null;
+    const hy = curvedY !== null ? curvedY : g.horizonY * hh;
     const rr = (x, y, ww, hhh, rad, fill) => { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, ww, hhh, rad) : ctx.rect(x, y, ww, hhh); ctx.fillStyle = fill; ctx.fill(); };
     rr(tx - 1, hy - th / 2 - 1, tw + 2, th + 2, th / 2, outline); rr(tx, hy - th / 2, tw, th, th / 2, pal.horizon);
     for (const hd of T.activeHandles(g)) {
       if (hd === 'horizon') continue;
-      const col = hd === 'vp1' ? pal.vp1 : hd === 'vp2' ? pal.vp2 : pal.vp3, vp = T.handlePos(g, hd, w, hh);
+      const col = g.mode === 'curved' ? (hd === 'vp1' ? '#FFFFFF' : pal.vp1) : hd === 'vp1' ? pal.vp1 : hd === 'vp2' ? pal.vp2 : pal.vp3, vp = T.handlePos(g, hd, w, hh);
       if (T.showsAsMarker(g, hd, w, hh, o.topReserve || 0) && !o.wide) {
         const e = T.markerPos(g, hd, w, hh, r * 1.6, o.topReserve || 0);
         circlePath(ctx, e.x, e.y, r + ring); ctx.fillStyle = outline; ctx.fill();
@@ -383,6 +411,7 @@
     };
   }
   function edgeTargetLabel(handle, mode) {
+    if (mode === 'curved') return handle === 'vp1' ? 'Centre' : handle === 'vp2' ? 'Left point' : 'Horizon';
     return handle === 'vp1' ? (mode === 'onePoint' ? 'Point' : 'Left point') : handle === 'vp2' ? 'Right point' : handle === 'vp3' ? 'Vertical point' : 'Horizon';
   }
 
@@ -391,14 +420,24 @@
     off: 'Choose a type to draw guide lines over the camera. No reference image is needed.',
     onePoint: 'All lines meet at one point on the horizon. Good for looking straight down a road, corridor or railway.',
     twoPoint: 'Two points on the horizon. Good for a building or street seen from a corner.',
-    threePoint: 'Adds a third point above or below, for tall buildings seen from close up (looking up or down).'
+    threePoint: 'Adds a third point above or below, for tall buildings seen from close up (looking up or down).',
+    curved: 'Wide-angle, fisheye-style perspective: straight edges bow into curves so a whole room or street fits on the page, as in curvilinear urban sketching. Lines run to points around a circle of vision.'
   };
   function guideSheetBody(sheet, a) {
     const g = a.guides(), pal = palette(g), out = [sheetHead('Perspective guides', sheet)];
-    out.push(chipRow(T.PERSP.modes.map((m) => ({ key: m, label: T.PERSP.labels[m] })), g.mode, (m) => { a.onMode(m); sheet.refresh(); }));
+    const modes = chipRow(T.PERSP.modes.map((m) => ({ key: m, label: T.PERSP.labels[m] })), g.mode, (m) => { a.onMode(m); sheet.refresh(); });
+    modes.classList.add('tight'); out.push(modes);
     out.push(g.mode === 'off' ? note(MODE_TEXT[g.mode]) : help(MODE_TEXT[g.mode]));
     if (g.mode === 'off') return out;
-    out.push(note('Drag the tab on the left to move the horizon, and the dots to move the points.'));
+    const curved = g.mode === 'curved';
+    if (curved) {
+      out.push(chipRow([{ key: 'five', label: '5 point (wall)' }, { key: 'four', label: '4 point (corner)' }], g.curve === 'four' ? 'four' : 'five', (k) => { if (a.onChange) a.onChange({ curve: k }); sheet.refresh(); }));
+      out.push(note(g.curve === 'four' ? 'Drag the white dot to move the view, the tab to tilt it up or down, and the coloured dot to turn the corner.' : 'Drag the white dot to move the view, and the tab to tilt it up or down.'));
+      out.push(sliderRow({ label: 'Lens', value: g.fov || 180, min: T.CURVE.minFov, max: T.CURVE.maxFov, step: 5, format: (v) => Math.round(v) + '°', onInput: (v) => { if (a.onChange) a.onChange({ fov: v }); } }));
+      out.push(help('Lens is how much of the scene fits across the screen. Around 180° puts the side points at the edges of the page; more bends the lines further. Tilting moves the horizon off the centre so it curves too: below the centre when you look up, above it when you look down.'));
+    } else {
+      out.push(note('Drag the tab on the left to move the horizon, and the dots to move the points.'));
+    }
     out.push(help('A hollow dot at the screen edge is a point that lies off-screen: use Wide view to reach it.'));
     out.push(sliderRow({ label: 'Lines', value: g.lineCount, min: T.PERSP.minLines, max: T.PERSP.maxLines, step: 1, format: String, onInput: (v) => a.onLineCount(Math.round(v)) }));
     out.push(sliderRow({ label: 'Opacity', value: g.opacity, min: T.PERSP.minOpacity, max: 1, format: pct, onInput: a.onOpacity }));
@@ -407,10 +446,10 @@
       [pal.horizon, pal.vp1, pal.vp2, pal.vp3].map((c) => h('span', { class: 'swatch', style: 'background:' + c })),
       h('span', { style: 'flex:1' }),
       h('button', { class: 'chip', style: 'flex:none;color:var(--primary)', text: 'Style: ' + pal.name, onclick: () => { a.onCyclePalette(); sheet.refresh(); } })));
-    out.push(toggleRow({ title: 'Parallel helper lines', subtitle: 'Adds straight lines for verticals (and horizontals in 1-point)', on: g.showParallels, onToggle: () => { a.onToggleParallels(); sheet.refresh(); } }));
+    if (!curved) out.push(toggleRow({ title: 'Parallel helper lines', subtitle: 'Adds straight lines for verticals (and horizontals in 1-point)', on: g.showParallels, onToggle: () => { a.onToggleParallels(); sheet.refresh(); } }));
     out.push(toggleRow({ title: 'Wide view', subtitle: 'Zooms the guides out so far-away points can be dragged into reach', on: a.wide(), onToggle: () => { a.onToggleWideView(); sheet.refresh(); } }));
     out.push(toggleRow({ title: 'Lock guides', subtitle: 'Hides the dots so nothing moves while you draw. The guides keep their place on the screen, so you can point the camera at your paper and keep using them.', on: g.locked, onToggle: () => { a.onToggleLock(); sheet.refresh(); } }));
-    if (a.onEdgeTarget) {
+    if (a.onEdgeTarget && !curved) {
       out.push(h('h3', { text: 'Set a point from a real edge' }));
       out.push(note('Pick a point, then drag a finger along a matching edge in the scene.'));
       out.push(help('Use a roofline, a kerb or a building corner. The point moves to where that edge meets the horizon, so you never need to hunt for it off-screen. The vertical point needs two edges.'));

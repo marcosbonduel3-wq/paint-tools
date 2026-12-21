@@ -122,7 +122,7 @@
     toggleGuideLock() { S.guides = Object.assign({}, S.guides, { locked: !S.guides.locked }); S.wide = false; save(); requestDraw(); renderOverlays(); },
     resetGuides() {
       const g = S.guides, f = T.newGuides();
-      setGuides(Object.assign(f, { mode: g.mode, lineCount: g.lineCount, opacity: g.opacity, paletteIndex: g.paletteIndex, showParallels: g.showParallels, locked: g.locked }));
+      setGuides(Object.assign(f, { mode: g.mode, lineCount: g.lineCount, opacity: g.opacity, paletteIndex: g.paletteIndex, showParallels: g.showParallels, locked: g.locked, curve: g.curve, fov: g.fov }));
       U.undoToast('Guide positions reset.', () => setGuides(g));
     },
     startEdge(handle) {
@@ -507,7 +507,7 @@
     U.openSheet((sh) => U.guideSheetBody(sh, {
       guides: () => S.guides, wide: () => S.wide,
       onMode: act.guideMode, onLineCount: act.guideLines, onOpacity: act.guideOpacity, onCyclePalette: act.cyclePalette, onToggleParallels: act.toggleParallels,
-      onToggleWideView: act.toggleWide, onToggleLock: act.toggleGuideLock, onReset: act.resetGuides, onEdgeTarget: (hd) => { sh.close(); act.startEdge(hd); }
+      onToggleWideView: act.toggleWide, onToggleLock: act.toggleGuideLock, onReset: act.resetGuides, onChange: (p) => setGuides(Object.assign({}, S.guides, p)), onEdgeTarget: (hd) => { sh.close(); act.startEdge(hd); }
     }), null, { light: true });
   }
   async function toggleExposure() {

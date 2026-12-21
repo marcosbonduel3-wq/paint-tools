@@ -149,4 +149,60 @@ test('value scale', () => {
   assert.strictEqual(P.nearestStep(100, 5), 1); assert.strictEqual(P.nearestStep(0, 5), 5);
 });
 
+
+// ---- Curved (fisheye) guides ----
+const curved = (patch) => Object.assign(T.newGuides(), { mode: 'curved', horizonY: 0.45, curveY: 0.45 }, patch || {});
+test('curved: handles for 5 and 4 point', () => {
+  assert.ok(T.PERSP.modes.includes('curved'));
+  assert.deepStrictEqual(T.activeHandles(curved()), ['horizon', 'vp1']);
+  assert.deepStrictEqual(T.activeHandles(curved({ curve: 'four' })), ['horizon', 'vp1', 'vp2']);
+});
+test('curved 5-point: straight ahead is the centre, side points on the circle of vision', () => {
+  const c = T.curveSetup(curved(), 400, 800);
+  const ahead = c.project([0, 0, 1]); near(ahead.x, 200, 1e-6); near(ahead.y, 360, 1e-6);
+  const right = c.project([1, 0, 0]); near(right.x, 200 + c.f * Math.PI / 2, 1e-6); near(right.y, 360, 1e-6);
+  near(right.x, 400, 1e-6, 'at 180° lens the side point sits on the screen edge');
+  const up = c.project([0, 1, 0]); near(up.x, 200, 1e-6); near(up.y, 360 - c.f * Math.PI / 2, 1e-6);
+});
+test('curved: level view has a straight horizon through the centre', () => {
+  const g = curved();
+  near(T.curveHorizonY(g, 400, 800, 200), 360, 1e-3); near(T.curveHorizonY(g, 400, 800, 30), 360, 1e-3);
+});
+test('curved: looking up puts the horizon below the centre and bends it (lower in the middle)', () => {
+  const g = curved({ horizonY: 0.55 }), c = T.curveSetup(g, 400, 800);
+  assert.ok(c.pitch > 0);
+  const mid = T.curveHorizonY(g, 400, 800, 200), side = T.curveHorizonY(g, 400, 800, 30);
+  near(mid, 440, 1e-3); assert.ok(side < mid - 5, 'side ' + side + ' mid ' + mid);
+});
+test('curved: one vertical runs straight through the centre', () => {
+  const c = T.curveSetup(curved(), 400, 800);
+  const verticals = T.curveFamily(c, c.dirs.c, 12);
+  const straight = verticals.find((pl) => pl.every((q) => Math.abs(q.x - 200) < 1e-6));
+  assert.ok(straight, 'a straight vertical at the centre');
+});
+test('curved: every curve of a family passes through its vanishing point', () => {
+  const c = T.curveSetup(curved({ curve: 'four', horizonY: 0.5 }), 400, 800), vp = c.project(c.dirs.a);
+  const fam = T.curveFamily(c, c.dirs.a, 8);
+  // each great circle starts at its vanishing point (t = 0)
+  const starts = fam.filter((pl) => Math.hypot(pl[0].x - vp.x, pl[0].y - vp.y) < 1e-6);
+  assert.strictEqual(starts.length, 8);
+});
+test('curved: moving the centre carries the horizon with it', () => {
+  const g = curved({ horizonY: 0.5 }), m = T.dragged(g, 'vp1', 40, 80, 400, 800);
+  near(m.curveX, 0.6, 1e-9); near(m.curveY, 0.55, 1e-9); near(m.horizonY, 0.6, 1e-9);
+});
+test('curved 4-point: left point is left of centre on a level horizon; dragging it right narrows the turn', () => {
+  const g = curved({ curve: 'four' }), p = T.handlePos(g, 'vp2', 400, 800);
+  assert.ok(p.x < 200); near(p.y, 360, 1e-6);
+  const m = T.dragged(g, 'vp2', 20, 0, 400, 800); assert.ok(m.turn < 45);
+  assert.ok(T.dragged(g, 'vp2', -5000, 0, 400, 800).turn <= T.CURVE.maxTurn);
+});
+test('curved: the horizon can be grabbed on the curve, and tilt is limited', () => {
+  const g = curved({ horizonY: 0.55 }), y = T.curveHorizonY(g, 400, 800, 30);
+  assert.strictEqual(T.hitTest(g, { px: 30, py: y + 5, w: 400, h: 800, handleRadius: 40, horizonBand: 28 }), 'horizon');
+  const far = T.dragged(g, 'horizon', 0, 100000, 400, 800), c = T.curveSetup(far, 400, 800);
+  assert.ok(c.pitch <= T.CURVE.maxTiltDeg * Math.PI / 180 + 1e-9);
+});
+test('curved: edge tool does not apply', () => { assert.strictEqual(T.pointFromEdge(curved(), 'vp1', 0, 0, 100, 100, 400, 800), null); });
+
 console.log(n + ' tests passed');
