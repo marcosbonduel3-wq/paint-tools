@@ -676,10 +676,12 @@
     const cam = cameraLayer(t, 'Box and circle can sit over the live camera view.', () => { draw(); render(); });
     cam.wanted = false; cam.show(false);
     const stage = t.addLayer(h('canvas', { class: 'stage' })), touch = t.addLayer(h('div', { class: 'touch' }));
-    const usable = () => st.guides.mode === 'onePoint' || st.guides.mode === 'twoPoint';
+    const usable = () => st.guides.mode === 'onePoint' || st.guides.mode === 'twoPoint' || st.guides.mode === 'curved';
     const problem = () => { const a = sizeOf(touch); if (a.w > 0 && a.h > 0 && usable()) { const r = Shapes.compute(st.shape, st.guides, a.w, a.h); if (!r.ok) return r.problem; } return null; };
     function setMode(m) {
       st.guides = Object.assign({}, st.guides, { mode: m });
+      // The panel covers the bottom of the screen, so curved guides start higher here (unless already moved).
+      if (m === 'curved' && st.guides.curveY === T.newGuides().curveY) st.guides = Object.assign({}, st.guides, { curveY: 0.36, horizonY: 0.36 });
       if (m === 'onePoint' || m === 'twoPoint') { const f = liftShape(Shapes.defaultShape(m)); f.kind = st.shape.kind; f.plane = st.shape.plane; f.circlesOnFaces = st.shape.circlesOnFaces; f.showHidden = st.shape.showHidden; st.shape = f; }
       if (m === 'off') st.wide = false;
       updateWideBtn(); render(); draw();
@@ -688,7 +690,8 @@
       if (st.wideBtn) { st.wideBtn.remove(); st.wideBtn = null; }
       if (st.target === 'guides' && st.guides.mode !== 'off' && !st.guides.locked) { st.wideBtn = U.movableButton(t.screen, { pos: widePos, icon: 'wide', label: 'Wide view of guides. Drag to move this button.', onTap: () => { st.wide = !st.wide; st.wideBtn.setActive(st.wide); draw(); } }); st.wideBtn.setActive(st.wide); }
     }
-    const seg = (ctx, a, b) => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); };
+    // A straight edge, or (in curved guides) the curve it becomes.
+    const seg = (ctx, a, b, pts) => { ctx.beginPath(); if (pts) { ctx.moveTo(pts[0].x, pts[0].y); for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y); } else { ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); } ctx.stroke(); };
     function draw() {
       const { ctx, w, h: hh } = U.fitCanvas(stage); ctx.clearRect(0, 0, w, hh);
       stage.style.background = st.backdrop === 'plain' ? '#262B2A' : 'transparent'; cam.show(st.backdrop === 'camera' && cam.granted);
@@ -698,8 +701,8 @@
       if (!usable() || st.wide) return;
       const r = Shapes.compute(st.shape, st.guides, w, hh); if (!r.ok) return;
       const g = r.geometry; ctx.lineCap = 'round';
-      if (st.shape.kind === 'box' && st.shape.showHidden) { ctx.strokeStyle = 'rgba(255,145,0,.55)'; ctx.lineWidth = 1.4; ctx.setLineDash([10, 8]); for (const e of g.edges) if (!e.visible) seg(ctx, e.from, e.to); ctx.setLineDash([]); }
-      for (const e of g.edges) if (e.visible) { ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = 5; seg(ctx, e.from, e.to); ctx.strokeStyle = '#FF9100'; ctx.lineWidth = 2; seg(ctx, e.from, e.to); }
+      if (st.shape.kind === 'box' && st.shape.showHidden) { ctx.strokeStyle = 'rgba(255,145,0,.55)'; ctx.lineWidth = 1.4; ctx.setLineDash([10, 8]); for (const e of g.edges) if (!e.visible) seg(ctx, e.from, e.to, e.pts); ctx.setLineDash([]); }
+      for (const e of g.edges) if (e.visible) { ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = 5; seg(ctx, e.from, e.to, e.pts); ctx.strokeStyle = '#FF9100'; ctx.lineWidth = 2; seg(ctx, e.from, e.to, e.pts); }
       for (const o of g.ellipses) { ctx.beginPath(); o.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = 5; ctx.stroke(); ctx.strokeStyle = '#FF4081'; ctx.lineWidth = 2; ctx.stroke(); }
       for (const c of g.centres) for (const [w0, col] of [[4, 'rgba(0,0,0,.5)'], [1.6, '#FF4081']]) { ctx.strokeStyle = col; ctx.lineWidth = w0; seg(ctx, { x: c.x - 7, y: c.y }, { x: c.x + 7, y: c.y }); seg(ctx, { x: c.x, y: c.y - 7 }, { x: c.x, y: c.y + 7 }); }
       if (st.target === 'shape') {
@@ -721,7 +724,7 @@
         const swallow = () => {}, r = Shapes.compute(st.shape, st.guides, size.w, size.h); if (!r.ok) return swallow;
         const hd = Shapes.hitTest(r.geometry, p.x, p.y, 44); if (!hd) return swallow;
         const a = r.geometry.handles[hd], gx = a.x - p.x, gy = a.y - p.y;
-        return (pt) => { st.shape = Shapes.dragged(st.shape, st.guides, hd, pt.x + gx, pt.y + gy, size.w, size.h); draw(); };
+        return (pt) => { st.shape = Shapes.dragged(st.shape, st.guides, hd, pt.x + gx, pt.y + gy, size.w, size.h); draw(); syncSizes(); };
       }
     });
     function guideSheet() {
@@ -739,6 +742,22 @@
       }), null, { light: true });
     }
     function setBackdrop(b) { st.backdrop = b; cam.wanted = b === 'camera'; if (b === 'camera') cam.start(); else cam.stop(); cam.updateGate(); render(); draw(); }
+    // Width, depth and height of the box in curved guides, in metres (eye level is Shapes.CB.eyeM above the floor).
+    function curvedSizes() {
+      const cv = st.shape.cv || Shapes.newCurvedBox(), M = Shapes.CB.eyeM, four = st.guides.curve === 'four';
+      const names = four ? ['Left', 'Right', 'Height'] : ['Width', 'Depth', 'Height'];
+      const set = (k, m) => { st.shape = Object.assign({}, st.shape, { cv: Object.assign({}, st.shape.cv || Shapes.newCurvedBox(), { ['s' + k]: clamp(m / M, Shapes.CB.minSize, Shapes.CB.maxSize) }) }); draw(); };
+      const rows = [1, 2, 3].filter((k) => st.shape.kind === 'box' || Shapes.shapeHandles(st.shape).includes('edge' + k)).map((k) =>
+        U.sliderRow({ label: names[k - 1], value: Math.min(cv['s' + k] * M, 12), min: 0.1, max: 12, step: 0.1, format: (v) => v.toFixed(1) + ' m', onInput: (v) => set(k, v) }));
+      st.sizeRows = rows; return rows;
+    }
+    // Keep the sliders in step when the box is resized by dragging its dots.
+    function syncSizes() {
+      if (!st.sizeRows || st.guides.mode !== 'curved') return;
+      const cv = st.shape.cv; if (!cv) return;
+      const ks = [1, 2, 3].filter((k) => st.shape.kind === 'box' || Shapes.shapeHandles(st.shape).includes('edge' + k));
+      st.sizeRows.forEach((r, i) => { if (r.setValue) r.setValue(Math.min(cv['s' + ks[i]] * Shapes.CB.eyeM, 12)); });
+    }
     function setTarget(k) { st.target = k; if (k === 'shape') st.wide = false; updateWideBtn(); render(); draw(); }
     function render() {
       const sh = st.shape, out = [];
@@ -746,13 +765,15 @@
       out.push(U.chipRow([{ key: 'shape', label: 'Move the shape' }, { key: 'guides', label: 'Move the guides' }], st.target, setTarget));
       if (st.target === 'shape') {
         out.push(U.chipRow([{ key: 'box', label: 'Box' }, { key: 'circle', label: 'Circle' }], sh.kind, (k) => { st.shape = Object.assign({}, sh, { kind: k }); render(); draw(); }));
-        if (sh.kind === 'circle') { out.push(heading('Which surface is the circle on?')); out.push(U.chipRow(['floor', 'wallA', 'wallB'].map((p) => ({ key: p, label: Shapes.planeName(p, st.guides.mode) })), sh.plane, (k) => { st.shape = Object.assign({}, sh, { plane: k }); render(); draw(); })); }
+        if (sh.kind === 'circle') { out.push(heading('Which surface is the circle on?')); out.push(U.chipRow(['floor', 'wallA', 'wallB'].map((p) => ({ key: p, label: Shapes.planeName(p, st.guides.mode, st.guides.curve) })), sh.plane, (k) => { st.shape = Object.assign({}, sh, { plane: k }); render(); draw(); })); }
         if (sh.kind === 'box') {
           out.push(U.toggleRow({ title: 'Circles on the faces', subtitle: 'The true circle inside each face you can see.', on: sh.circlesOnFaces, onToggle: () => { st.shape = Object.assign({}, sh, { circlesOnFaces: !sh.circlesOnFaces }); render(); draw(); } }));
           out.push(U.toggleRow({ title: 'Show hidden edges', subtitle: 'The back edges, as faint dashed lines.', on: sh.showHidden, onToggle: () => { st.shape = Object.assign({}, sh, { showHidden: !sh.showHidden }); render(); draw(); } }));
         }
-        out.push(errTxt(problem() || (!usable() ? 'Shapes need 1-point or 2-point guides. Choose one below.' : null)));
-        out.push(U.help('Drag the ring to move the shape. Drag the dots to change its length, width and height. Switch to Move the guides to adjust the vanishing points; the shape follows them. You decide how deep it is, so a box is not necessarily a cube.'));
+        if (st.guides.mode === 'curved') out.push(curvedSizes());
+        out.push(errTxt(problem() || (!usable() ? 'Shapes need 1 point, 2 point or curved guides. Choose one below.' : null)));
+        if (st.guides.mode === 'curved') out.push(U.help('In curved guides the box stands on the floor, and the guides\' eye level is ' + Shapes.CB.eyeM + ' m above it. Drag the ring to slide it across the floor (nearer or farther), and the orange dots, or the sliders, to change its size. Its edges bend just like the guide lines.'));
+        else out.push(U.help('Drag the ring to move the shape. Drag the dots to change its length, width and height. Switch to Move the guides to adjust the vanishing points; the shape follows them. You decide how deep it is, so a box is not necessarily a cube.'));
         out.push(U.btn('Reset the shape', 'secondary', () => {
           const before = st.shape, f = liftShape(Shapes.defaultShape(st.guides.mode)); f.kind = st.shape.kind; st.shape = f; render(); draw();
           U.undoToast('Shape reset.', () => { st.shape = before; render(); draw(); });
@@ -762,7 +783,8 @@
         if (!usable()) out.push(U.note('Shapes need 1-point or 2-point guides.', true));
       }
       out.push(heading('Guides'));
-      const modeChips = U.chipRow([{ key: 'onePoint', label: '1 point' }, { key: 'twoPoint', label: '2 point' }], st.guides.mode, setMode); modeChips.style.flex = '2';
+      const modeChips = U.chipRow([{ key: 'onePoint', label: '1 point' }, { key: 'twoPoint', label: '2 point' }, { key: 'curved', label: 'Curved' }], st.guides.mode, setMode); modeChips.style.flex = '3'; modeChips.classList.add('tight');
+      if (st.guides.mode === 'curved') out.push(U.chipRow([{ key: 'five', label: '5 point (wall)' }, { key: 'four', label: '4 point (corner)' }], st.guides.curve === 'four' ? 'four' : 'five', (k) => { st.guides = Object.assign({}, st.guides, { curve: k }); render(); draw(); }));
       out.push(row(modeChips, U.btn('More…', 'secondary', guideSheet)));
       out.push(heading('Background'));
       out.push(U.chipRow([{ key: 'camera', label: 'Camera' }, { key: 'image', label: 'Image' }, { key: 'plain', label: 'Plain' }], st.backdrop, setBackdrop));

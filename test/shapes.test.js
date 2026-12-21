@@ -41,4 +41,45 @@ test('hit test', () => {
   const r = S.compute(S.newShape(), two, 400, 800), c0 = r.geometry.corners[0];
   assert.strictEqual(S.hitTest(r.geometry, c0.x + 3, c0.y - 2, 30), 'move'); assert.strictEqual(S.hitTest(r.geometry, -500, -500, 30), null);
 });
+
+// ---- Box in curved guides ----
+{
+  const TT = T, Sh = S, t = test;
+  const cg = (patch) => Object.assign(TT.newGuides(), { mode: 'curved', horizonY: 0.45, curveY: 0.45 }, patch || {});
+  const box = () => Object.assign(Sh.newShape(), { kind: 'box' });
+  t('curved box: computes 12 curved edges and 4 handles', () => {
+    const r = Sh.compute(box(), cg(), 400, 800); assert.ok(r.ok);
+    assert.strictEqual(r.geometry.edges.length, 12); assert.ok(r.geometry.edges.every((e) => e.pts.length > 10));
+    assert.deepStrictEqual(Object.keys(r.geometry.handles).sort(), ['edge1', 'edge2', 'edge3', 'move']);
+  });
+  t('curved box: hidden edges follow where you stand', () => {
+    const at = (x) => Sh.compute(Object.assign(box(), { cv: { x, z: 2.4, s1: 1.2, s2: 1.2, s3: 0.9 } }), cg(), 400, 800).geometry.edges.filter((e) => !e.visible).length;
+    assert.strictEqual(at(-0.6), 5); // straight ahead, below eye level: only the front and top show
+    assert.strictEqual(at(0.8), 3);  // off to the right: front, left side and top show; 3 edges meet at the hidden corner
+  });
+  t('curved box: moving puts the corner under the finger on the floor', () => {
+    for (const curve of ['five', 'four']) {
+      const g = cg({ curve, horizonY: 0.5 }), c = TT.curveSetup(g, 400, 800), q = c.project([1.3, -1, 3.1]);
+      const s = Sh.dragged(box(), g, 'move', q.x, q.y, 400, 800);
+      assert.ok(Math.abs(s.cv.x - 1.3) < 1e-6 && Math.abs(s.cv.z - 3.1) < 1e-6, curve + ' ' + s.cv.x + ',' + s.cv.z);
+    }
+  });
+  t('curved box: dragging above the horizon keeps it on the floor, far away', () => {
+    const s = Sh.dragged(box(), cg(), 'move', 200, 100, 400, 800);
+    assert.ok(Math.hypot(s.cv.x, s.cv.z) <= Sh.CB.maxDistance + 1e-6 && Math.hypot(s.cv.x, s.cv.z) > 10);
+  });
+  t('curved box: dragging a size dot gives that size back (wider, deeper, taller)', () => {
+    const g = cg({ curve: 'four' }), b = box();
+    for (const [hd, key, want] of [['edge1', 's1', 2.2], ['edge2', 's2', 0.6], ['edge3', 's3', 1.7]]) {
+      const target = Object.assign({}, b, { cv: Object.assign({}, b.cv, { [key]: want }) });
+      const pt = Sh.compute(target, g, 400, 800).geometry.handles[hd];
+      const s = Sh.dragged(b, g, hd, pt.x, pt.y, 400, 800);
+      assert.ok(Math.abs(s.cv[key] - want) < 1e-3, hd + ' ' + s.cv[key]);
+    }
+  });
+  t('curved circle: floor circle draws one closed curve and its centre', () => {
+    const g = Sh.compute(Object.assign(Sh.newShape(), { kind: 'circle', plane: 'floor' }), cg(), 400, 800).geometry;
+    assert.strictEqual(g.ellipses.length, 1); assert.strictEqual(g.centres.length, 1); assert.strictEqual(g.edges.length, 4);
+  });
+}
 console.log(n + ' shape tests passed');

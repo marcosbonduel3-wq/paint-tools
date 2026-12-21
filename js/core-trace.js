@@ -170,6 +170,7 @@
     const cp = Math.cos(pitch), sp = Math.sin(pitch);
     // World: x right, y up, z ahead (level). Looking up by `pitch` (positive when the horizon is below the centre).
     function project(p) {
+      const l = Math.hypot(p[0], p[1], p[2]) || 1; p = [p[0] / l, p[1] / l, p[2] / l];
       const xc = p[0], yc = p[1] * cp - p[2] * sp, zc = p[1] * sp + p[2] * cp;
       const theta = Math.acos(clamp(zc, -1, 1)), rho = Math.hypot(xc, yc);
       if (rho < 1e-9) return { x: cx, y: cy, theta };
@@ -177,7 +178,13 @@
     }
     // a: edges going to the left point (straight ahead in 5-point), b: edges at right angles to them, c: verticals.
     const dirs = { a: [-Math.sin(turn), 0, Math.cos(turn)], b: [Math.cos(turn), 0, Math.sin(turn)], c: [0, 1, 0] };
-    return { f, cx, cy, pitch, turn, fov, project, dirs };
+    // Screen point back to a world direction (unit vector).
+    function unproject(x, y) {
+      const dx = x - cx, dy = y - cy, r = Math.hypot(dx, dy), theta = r / f;
+      const st = Math.sin(theta), xc = r < 1e-9 ? 0 : st * dx / r, yc = r < 1e-9 ? 0 : -st * dy / r, zc = Math.cos(theta);
+      return [xc, yc * cp + zc * sp, -yc * sp + zc * cp];
+    }
+    return { f, cx, cy, pitch, turn, fov, project, unproject, dirs };
   }
   // `count` curves through the vanishing points of direction d, as screen polylines split where they run behind the viewer.
   function curveFamily(c, d, count, steps) {

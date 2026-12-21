@@ -50,7 +50,7 @@ Guides ▸ **Curved** draws curvilinear perspective, the wide-angle style used b
 - Drag the **white dot** to move the view, and the **tab** to tilt it: the horizon goes below the centre and smiles when you look up, above and frowns when you look down. In 4 point, drag the **coloured dot** to turn the corner.
 - **Lens** sets how much of the scene fits across the screen (120°–240°). Around 180° puts the side points at the edges of the page.
 - The guides use an equidistant fisheye projection, so every curve is the true path of a straight edge. Lines stop a little past the circle of vision, so nothing behind you is drawn.
-- Curved guides appear in PaintRef's guide sheet too, but Box and circle needs 1 or 2 point guides.
+- **Box in curved perspective**: in PaintRef ▸ Box and circle, choose **Curved**. The box is a real 3D box standing on the floor (the guides' eye level is 1.6 m above it), and every edge bends through the same lens as the guide lines. Drag the ring to slide it across the floor (towards the horizon is farther away), drag the orange dots to make it wider, deeper or taller, or use the **Width / Depth / Height** sliders (Left / Right / Height in 4 point). Circles on the faces and hidden edges work too, and so does a circle on the floor or a wall.
 
 ## Getting around
 
