@@ -165,3 +165,5 @@ video.recpreview { width: 100%; max-height: 40vh; background: #000; border-radiu
 .card.withicon { display: flex; align-items: center; gap: 14px; }
 .card .cic { width: 42px; height: 42px; border-radius: 12px; background: var(--primary-container); color: var(--primary); display: grid; place-items: center; flex: none; }
 .card .ctext { min-width: 0; }
+
+.hrow.compact > .btn { padding-left: 6px; padding-right: 6px; font-size: 14px; white-space: nowrap; }

@@ -154,6 +154,109 @@
     s.thirdY = PERSP.clampCoord((e1.ay + t * d1y) / ht);
     return s;
   }
+  // ---------- Paper lying flat, seen at a slant ----------
+  // The sheet's four corners on screen give the perspective; its real proportions come from the paper size.
+  const PAPER = {
+    sizes: { a4: [210, 297], a3: [297, 420], a5: [148, 210], letter: [216, 279], square: [1, 1] },
+    labels: { a4: 'A4', a3: 'A3', a5: 'A5', letter: 'Letter', square: 'Square' },
+    start: [{ x: 0.25, y: 0.3 }, { x: 0.75, y: 0.3 }, { x: 0.9, y: 0.58 }, { x: 0.1, y: 0.58 }]
+  };
+  // Width / height of the drawing on the sheet.
+  function paperAspect(size, landscape) { const s = PAPER.sizes[size] || PAPER.sizes.a4; return landscape ? s[1] / s[0] : s[0] / s[1]; }
+  // 3x3 matrices are row by row: [a b c d e f g h i].
+  function applyH(m, x, y) { const w = m[6] * x + m[7] * y + m[8]; return w > 1e-9 ? { x: (m[0] * x + m[1] * y + m[2]) / w, y: (m[3] * x + m[4] * y + m[5]) / w } : null; }
+  function invert3(m) {
+    const [a, b, c, d, e, f, g, h, i] = m, A = e * i - f * h, B = f * g - d * i, C = d * h - e * g, det = a * A + b * B + c * C;
+    if (Math.abs(det) < 1e-12) return null;
+    return [A, c * h - b * i, b * f - c * e, B, a * i - c * g, c * d - a * f, C, b * g - a * h, a * e - b * d].map((v) => v / det);
+  }
+  // Same turning direction at every corner, and no corner nearly flat.
+  function isConvexQuad(q) {
+    let sign = 0;
+    for (let i = 0; i < 4; i++) {
+      const a = q[i], b = q[(i + 1) % 4], c = q[(i + 2) % 4], ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+      const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy); if (lu < 8 || lv < 8) return false;
+      const s = (ux * vy - uy * vx) / (lu * lv); if (Math.abs(s) < 0.03) return false;
+      if (sign && Math.sign(s) !== sign) return false; sign = Math.sign(s);
+    }
+    return true;
+  }
+  // Clockwise on screen, starting at the top left.
+  function orderCorners(pts) {
+    const cx = pts.reduce((s, p) => s + p.x, 0) / 4, cy = pts.reduce((s, p) => s + p.y, 0) / 4;
+    const s = pts.slice().sort((p, q) => Math.atan2(p.y - cy, p.x - cx) - Math.atan2(q.y - cy, q.x - cx));
+    let k = 0; for (let i = 1; i < 4; i++) if (s[i].x + s[i].y < s[k].x + s[k].y) k = i;
+    return [0, 1, 2, 3].map((i) => s[(i + k) % 4]);
+  }
+  // corners: screen px, clockwise from the top left. turn: quarter turns of the drawing on the sheet.
+  // Returns { toScreen, toPaper }, where the sheet runs 0..1 across and down the drawing; null if the corners don't form a sheet.
+  function paperMatrix(corners, turn) {
+    if (!isConvexQuad(corners)) return null;
+    const k = (((turn || 0) % 4) + 4) % 4, [p0, p1, p2, p3] = [0, 1, 2, 3].map((i) => corners[(i + k) % 4]);
+    const dx1 = p1.x - p2.x, dx2 = p3.x - p2.x, dx3 = p0.x - p1.x + p2.x - p3.x, dy1 = p1.y - p2.y, dy2 = p3.y - p2.y, dy3 = p0.y - p1.y + p2.y - p3.y;
+    const det = dx1 * dy2 - dx2 * dy1; if (Math.abs(det) < 1e-9) return null;
+    const g = (dx3 * dy2 - dx2 * dy3) / det, h = (dx1 * dy3 - dx3 * dy1) / det;
+    const toScreen = [p1.x - p0.x + g * p1.x, p3.x - p0.x + h * p3.x, p0.x, p1.y - p0.y + g * p1.y, p3.y - p0.y + h * p3.y, p0.y, g, h, 1];
+    let toPaper = invert3(toScreen); if (!toPaper) return null;
+    // Keep the divisor positive on the sheet, so points beyond the paper's vanishing line can be told apart.
+    const mx = (p0.x + p1.x + p2.x + p3.x) / 4, my = (p0.y + p1.y + p2.y + p3.y) / 4;
+    if (toPaper[6] * mx + toPaper[7] * my + toPaper[8] < 0) toPaper = toPaper.map((v) => -v);
+    return { toScreen, toPaper };
+  }
+  // A finger gesture on screen, as the same gesture made on the sheet (pw x ph units). Null if it is off the paper's plane.
+  function paperGesture(g, m, pw, ph) {
+    const a = applyH(m.toPaper, g.cx, g.cy), b = applyH(m.toPaper, g.cx + g.panX, g.cy + g.panY); if (!a || !b) return null;
+    return { cx: a.x * pw, cy: a.y * ph, panX: (b.x - a.x) * pw, panY: (b.y - a.y) * ph, zoom: g.zoom, rotDeg: g.rotDeg, vw: pw, vh: ph };
+  }
+  // Looks for a light sheet on a darker table in a small RGBA picture. Returns 4 ordered corners (px), or null.
+  function findPaper(data, w, h) {
+    const n = w * h, lum = new Uint8Array(n), hist = new Float64Array(256);
+    for (let i = 0; i < n; i++) { const v = Math.min(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]); lum[i] = v; hist[v]++; } // min: white scores high, coloured surfaces low
+    let sum = 0; for (let v = 0; v < 256; v++) sum += v * hist[v];
+    let wB = 0, sB = 0, best = -1, lo = 0, hi = 0, mLo = 0, mHi = 0;
+    for (let v = 0; v < 255; v++) {
+      wB += hist[v]; sB += v * hist[v]; if (!wB) continue; const wF = n - wB; if (!wF) break;
+      const mB = sB / wB, mF = (sum - sB) / wF, score = wB * wF * (mB - mF) * (mB - mF);
+      if (score > best * (1 + 1e-9)) { best = score; lo = hi = v; mLo = mB; mHi = mF; } else if (score >= best * (1 - 1e-9)) hi = v;
+    }
+    if (mHi - mLo < 25) return null; // paper and table look alike
+    const cut = (lo + hi) / 2, seen = new Uint8Array(n), stack = new Int32Array(n); let big = null;
+    for (let i = 0; i < n; i++) {
+      if (seen[i] || lum[i] <= cut) continue;
+      let top = 0, area = 0; const left = new Int32Array(h).fill(w), right = new Int32Array(h).fill(-1); stack[top++] = i; seen[i] = 1;
+      while (top) {
+        const p = stack[--top], x = p % w, y = (p - x) / w; area++; if (x < left[y]) left[y] = x; if (x > right[y]) right[y] = x;
+        for (const q of [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, y > 0 ? p - w : -1, y < h - 1 ? p + w : -1]) if (q >= 0 && !seen[q] && lum[q] > cut) { seen[q] = 1; stack[top++] = q; }
+      }
+      if (!big || area > big.area) big = { area, left, right };
+    }
+    if (!big || big.area < n * 0.03) return null;
+    const pts = [];
+    for (let y = 0; y < h; y++) if (big.right[y] >= 0) { pts.push({ x: big.left[y], y }, { x: big.left[y], y: y + 1 }, { x: big.right[y] + 1, y }, { x: big.right[y] + 1, y: y + 1 }); }
+    pts.sort((a, b) => a.x - b.x || a.y - b.y);
+    const turnOf = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+    const half = (list) => { const s = []; for (const p of list) { while (s.length > 1 && turnOf(s[s.length - 2], s[s.length - 1], p) <= 0) s.pop(); s.push(p); } s.pop(); return s; };
+    const hull = half(pts).concat(half(pts.slice().reverse()));
+    if (hull.some((p) => p.x <= 1 || p.y <= 1 || p.x >= w - 1 || p.y >= h - 1)) return null; // the sheet runs out of the picture
+    // Remove the side that matters least by extending its neighbours until they meet, until four sides are left.
+    while (hull.length > 4) {
+      const c = hull.length; let bi = -1, ba = Infinity, bx = null;
+      for (let i = 0; i < c; i++) {
+        const a = hull[(i + c - 1) % c], b = hull[i], d = hull[(i + 1) % c], e = hull[(i + 2) % c];
+        const ux = b.x - a.x, uy = b.y - a.y, vx = d.x - e.x, vy = d.y - e.y, den = ux * vy - uy * vx; if (Math.abs(den) < 1e-9) continue;
+        const t = ((d.x - b.x) * vy - (d.y - b.y) * vx) / den, r = ((d.x - b.x) * uy - (d.y - b.y) * ux) / den; if (t < 0 || r < 0) continue;
+        const x = { x: b.x + ux * t, y: b.y + uy * t }, added = Math.abs(turnOf(b, x, d));
+        if (added < ba) { ba = added; bi = i; bx = x; }
+      }
+      if (bi < 0) return null;
+      const next = (bi + 1) % c; hull[bi] = bx; hull.splice(next, 1);
+    }
+    if (hull.length < 4 || !isConvexQuad(hull)) return null;
+    let quad = 0; for (let i = 0; i < 4; i++) { const a = hull[i], b = hull[(i + 1) % 4]; quad += a.x * b.y - b.x * a.y; }
+    const fill = big.area / (Math.abs(quad) / 2); if (fill < 0.8 || fill > 1.15) return null; // not sheet-shaped
+    return orderCorners(hull);
+  }
+
   // ---------- Curved (fisheye / curvilinear) guides ----------
   // A fisheye view: a direction at angle θ from the centre of view lands at distance f·θ from the centre on screen
   // (equidistant projection), so straight edges in the scene become curves. Each family of parallel edges is a set
@@ -367,6 +470,7 @@
 
   const api = {
     clamp, hyp, Opacity, MIN_SCALE, MAX_SCALE, newTransform, normalizeDegrees, applyGesture,
+    PAPER, paperAspect, applyH, invert3, isConvexQuad, orderCorners, paperMatrix, paperGesture, findPaper,
     PERSP, CURVE, curveSetup, curveFamily, curveHorizon, curveHorizonY, curveVanishingPoints, newGuides, activeHandles, handlePos, showsAsMarker, markerPos, hitTest, dragged, dragGain,
     pointFromEdge, thirdPointFromEdges, rayAngles, TILT, tiltRead,
     measureRead, angleBetween, lengthRatio, describeLine, boxBlur, outline

@@ -9,11 +9,17 @@
 
   // ---------- State ----------
   const saved = U.Store.get(SETTINGS_KEY, {});
+  // The sheet on the table: corners as fractions of the screen, clockwise from the top left. While it is on, the image lies on the sheet.
+  function readPaper(p) {
+    const ok = p && Array.isArray(p.corners) && p.corners.length === 4 && p.corners.every((c) => c && Number.isFinite(c.x) && Number.isFinite(c.y));
+    return { on: ok && !!p.on, corners: ok ? p.corners : null, size: p && T.PAPER.sizes[p.size] ? p.size : 'a4', landscape: !!(p && p.landscape), turn: p && Number.isInteger(p.turn) ? p.turn : 0 };
+  }
   const S = {
     image: null, opacity: T.Opacity.clamp(saved.opacity === undefined ? T.Opacity.def : saved.opacity), locked: !!saved.locked, imageVisible: saved.imageVisible !== false,
     showGrid: !!saved.showGrid, keepScreenOn: !!saved.keepScreenOn, flipTilt: !!saved.flipTilt, recQuality: saved.recQuality === 'small' ? 'small' : 'standard',
     transform: Object.assign(T.newTransform(), saved.transform || {}), guides: Object.assign(T.newGuides(), saved.guides || {}),
     minimal: false, traceRestore: null, wide: false, tiltMode: 'off', exposureLocked: false, edgeTool: null, edgeDrag: null, measure: null,
+    paper: readPaper(saved.paper), altTransform: Object.assign(T.newTransform(), saved.altTransform || {}), paperEdit: false, paperDrag: null,
     studyView: 'off', detail: 0.5, studyWorking: false, filteredImage: null, frozen: null, filteredScene: null, busy: false, cameraProblem: null,
     rec: null, lastRec: null
   };
@@ -26,12 +32,12 @@
   function saveNow() {
     // While tracing mode has locked things for you, save the locks as they were before, so the app reopens the way you left it.
     const r = S.traceRestore, locked = r ? r.image : S.locked, guides = r ? Object.assign({}, S.guides, { locked: r.guides }) : S.guides;
-    U.Store.set(SETTINGS_KEY, { opacity: S.opacity, locked, imageVisible: S.imageVisible, showGrid: S.showGrid, keepScreenOn: S.keepScreenOn, flipTilt: S.flipTilt, recQuality: S.recQuality, transform: S.transform, guides });
+    U.Store.set(SETTINGS_KEY, { opacity: S.opacity, locked, imageVisible: S.imageVisible, showGrid: S.showGrid, keepScreenOn: S.keepScreenOn, flipTilt: S.flipTilt, recQuality: S.recQuality, transform: S.transform, altTransform: S.altTransform, paper: S.paper, guides });
   }
   const camera = new U.Camera(video);
   const probe = h('div', { style: 'position:fixed;visibility:hidden;padding-top:env(safe-area-inset-top,0px)' }); document.body.appendChild(probe);
   const safeTop = () => parseFloat(getComputedStyle(probe).paddingTop) || 0;
-  const hasGuides = () => S.guides.mode !== 'off', guidesEditable = () => hasGuides() && !S.guides.locked, toolOpen = () => !!(S.edgeTool || S.measure);
+  const hasGuides = () => S.guides.mode !== 'off', guidesEditable = () => hasGuides() && !S.guides.locked, toolOpen = () => !!(S.edgeTool || S.measure || S.paperEdit);
   const area = () => ({ w: stage.clientWidth, h: stage.clientHeight });
 
   // ---------- Drawing ----------
@@ -58,11 +64,109 @@
       const k = Math.min(w / scene.width, hh / scene.height); ctx.drawImage(scene, (w - scene.width * k) / 2, (hh - scene.height * k) / 2, scene.width * k, scene.height * k);
     }
     const img = shownImage();
-    if (img && S.imageVisible) drawFit(ctx, img, w, hh, S.transform, S.opacity);
+    const onPaper = S.paper.on || S.paperEdit, m = onPaper ? paperMatrixNow(w, hh) : null;
+    if (img && S.imageVisible) { if (!onPaper) drawFit(ctx, img, w, hh, S.transform, S.opacity); else if (m) drawOnPaper(ctx, img, w, hh, m); }
     U.drawGuides(ctx, w, hh, S.guides, { wide: S.wide, showHandles: guidesEditable(), topReserve: safeTop() + U.TOP_RESERVE_BASE });
     if (S.showGrid) drawGrid(ctx, w, hh);
     if (S.edgeTool) drawEdgeTool(ctx, w, hh);
     if (S.measure) drawMeasure(ctx, w, hh);
+    if (S.paperEdit) drawPaperEdit(ctx, w, hh, m); else if (S.paper.on && !S.minimal) paperOutline(ctx, w, hh, 'rgba(77,208,196,.8)', 1.5);
+  }
+  // ---------- Image on the sheet ----------
+  const paperPx = (w, hh) => S.paper.corners.map((c) => ({ x: c.x * w, y: c.y * hh }));
+  const paperMatrixNow = (w, hh) => (S.paper.corners ? T.paperMatrix(paperPx(w, hh), S.paper.turn) : null);
+  // The sheet as a flat picture: 1600 px on its long side, in its real proportions.
+  function sheetSize() { const a = T.paperAspect(S.paper.size, S.paper.landscape), L = 1600; return a >= 1 ? { w: L, h: Math.round(L / a) } : { w: Math.round(L * a), h: L }; }
+  const sheet = document.createElement('canvas'); let sheetKey = null, sheetImg = null, warp;
+  // Tilts the flat sheet into place on the graphics chip: each screen pixel looks up its own point on the paper.
+  function makeWarp() {
+    const cv = document.createElement('canvas'), gl = cv.getContext('webgl', { antialias: false }); if (!gl) return null;
+    const sh = (type, src) => { const o = gl.createShader(type); gl.shaderSource(o, src); gl.compileShader(o); return o; };
+    const pr = gl.createProgram();
+    gl.attachShader(pr, sh(gl.VERTEX_SHADER, 'attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }'));
+    gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, 'precision highp float; uniform vec3 a, b, c; uniform vec2 res, css; uniform sampler2D t;' +
+      'void main(){ vec3 q = vec3(gl_FragCoord.x / res.x * css.x, (1.0 - gl_FragCoord.y / res.y) * css.y, 1.0); float w = dot(c, q); if (w <= 0.0) discard;' +
+      'vec2 uv = vec2(dot(a, q), dot(b, q)) / w; if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) discard; gl_FragColor = texture2D(t, uv); }'));
+    gl.bindAttribLocation(pr, 0, 'p'); gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) return null;
+    gl.useProgram(pr); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    for (const [k, v] of [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    const U3 = ['a', 'b', 'c'].map((n) => gl.getUniformLocation(pr, n)), uRes = gl.getUniformLocation(pr, 'res'), uCss = gl.getUniformLocation(pr, 'css');
+    cv.addEventListener('webglcontextlost', () => { warp = undefined; sheetKey = null; requestDraw(); }); // rebuilt at the next draw
+    return { cv, load(src) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); },
+      draw(m, w, hh, pw, ph) {
+        if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; }
+        gl.viewport(0, 0, pw, ph); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+        U3.forEach((u, i) => gl.uniform3f(u, m[i * 3], m[i * 3 + 1], m[i * 3 + 2])); gl.uniform2f(uRes, pw, ph); gl.uniform2f(uCss, w, hh); gl.drawArrays(gl.TRIANGLES, 0, 3);
+      } };
+  }
+  function drawOnPaper(ctx, img, w, hh, m) {
+    if (warp === undefined) { warp = makeWarp(); if (!warp) U.toast("This browser can't draw the image at a slant."); }
+    if (!warp) return;
+    const z = sheetSize(), t = S.transform, key = [z.w, z.h, t.offsetX, t.offsetY, t.scale, t.rotationDeg].join();
+    if (key !== sheetKey || img !== sheetImg) {
+      if (sheet.width !== z.w || sheet.height !== z.h) { sheet.width = z.w; sheet.height = z.h; }
+      const c = sheet.getContext('2d'); c.clearRect(0, 0, z.w, z.h); drawFit(c, img, z.w, z.h, t, 1); warp.load(sheet); sheetKey = key; sheetImg = img;
+    }
+    warp.draw(m.toPaper, w, hh, stage.width, stage.height);
+    ctx.save(); ctx.globalAlpha = S.opacity; ctx.drawImage(warp.cv, 0, 0, w, hh); ctx.restore();
+  }
+  function paperOutline(ctx, w, hh, color, lw) {
+    if (!S.paper.corners) return;
+    const q = paperPx(w, hh);
+    for (const [c, k] of [['rgba(0,0,0,.45)', lw + 2], [color, lw]]) { ctx.strokeStyle = c; ctx.lineWidth = k; ctx.beginPath(); q.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath(); ctx.stroke(); }
+  }
+  function drawPaperEdit(ctx, w, hh, m) {
+    const q = paperPx(w, hh), good = !!m, col = good ? '#4DD0C4' : '#FF5252';
+    if (good) {
+      // A grid lying on the sheet, and the edge where the top of the drawing goes.
+      const at = (u, v) => T.applyH(m.toScreen, u, v), line = (a, b) => { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); };
+      ctx.strokeStyle = 'rgba(77,208,196,.55)'; ctx.lineWidth = 1;
+      for (let i = 1; i < 4; i++) { line(at(i / 4, 0), at(i / 4, 1)); line(at(0, i / 4), at(1, i / 4)); }
+      paperOutline(ctx, w, hh, col, 2);
+      ctx.strokeStyle = '#FFD740'; ctx.lineWidth = 4; line(at(0, 0), at(1, 0));
+      const c = at(0.5, 0), mid = at(0.5, 0.5), d = Math.hypot(c.x - mid.x, c.y - mid.y) || 1;
+      ctx.font = '600 14px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const tx = c.x + (c.x - mid.x) / d * 20, ty = c.y + (c.y - mid.y) / d * 16; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,.75)'; ctx.strokeText('Top', tx, ty); ctx.fillStyle = '#FFD740'; ctx.fillText('Top', tx, ty);
+    } else paperOutline(ctx, w, hh, col, 2);
+    q.forEach((p, i) => {
+      if (S.paperDrag && S.paperDrag.i === i) return; // the magnifier shows this one
+      ctx.fillStyle = 'rgba(0,0,0,.35)'; U.circlePath(ctx, p.x, p.y, 15); ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 3; ctx.stroke();
+      ctx.fillStyle = '#fff'; U.circlePath(ctx, p.x, p.y, 3); ctx.fill();
+    });
+    if (S.paperDrag) drawLoupe(ctx, w, hh, q[S.paperDrag.i], col);
+  }
+  // A round magnifier above the finger, with a cross on the exact corner.
+  function drawLoupe(ctx, w, hh, p, col) {
+    const R = 58, zoom = 3, cx = Math.min(Math.max(p.x, R + 8), w - R - 8), cy = p.y - R - 52 > safeTop() + 8 ? p.y - R - 52 : p.y + R + 52, half = R / zoom;
+    ctx.save(); U.circlePath(ctx, cx, cy, R); ctx.fillStyle = '#000'; ctx.fill(); ctx.clip();
+    const src = S.frozen || video, sw = S.frozen ? src.width : video.videoWidth, sh = S.frozen ? src.height : video.videoHeight;
+    if (sw && sh) {
+      const k = S.frozen ? Math.min(w / sw, hh / sh) : Math.max(w / sw, hh / sh), ox = (w - sw * k) / 2, oy = (hh - sh * k) / 2; // the frozen picture is fitted, the live one fills the screen
+      ctx.translate(cx, cy); ctx.scale(zoom, zoom); ctx.translate(-p.x, -p.y); ctx.beginPath(); ctx.rect(p.x - half, p.y - half, half * 2, half * 2); ctx.clip(); ctx.drawImage(src, ox, oy, sw * k, sh * k);
+    }
+    ctx.restore();
+    for (const [c, lw] of [['rgba(0,0,0,.6)', 3], [col, 1.5]]) { ctx.strokeStyle = c; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(cx - 16, cy); ctx.lineTo(cx + 16, cy); ctx.moveTo(cx, cy - 16); ctx.lineTo(cx, cy + 16); ctx.stroke(); }
+    U.circlePath(ctx, cx, cy, R); ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
+    U.circlePath(ctx, p.x, p.y, 4); ctx.fillStyle = col; ctx.fill();
+  }
+  // The flat view and the sheet each remember where the image was.
+  function setPaperOn(on) {
+    if (S.paper.on === on) return;
+    const t = S.transform; S.transform = S.altTransform; S.altTransform = t; S.paper = Object.assign({}, S.paper, { on }); save();
+  }
+  function patchPaper(p) { S.paper = Object.assign({}, S.paper, p); save(); requestDraw(); }
+  function findSheet(quiet) {
+    const a = area(), pic = S.frozen || camera.snapshot(a.w, a.h, 360); let found = null;
+    if (pic) {
+      const k = Math.min(1, 360 / Math.max(pic.width, pic.height)), c = document.createElement('canvas'); c.width = Math.round(pic.width * k); c.height = Math.round(pic.height * k);
+      const x = c.getContext('2d'); x.drawImage(pic, 0, 0, c.width, c.height); found = T.findPaper(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+      if (found) found = found.map((q) => ({ x: q.x / c.width, y: q.y / c.height }));
+    }
+    if (found) { patchPaper({ corners: found }); U.toast('Found the paper. Check the corners and drag any that are off.', 3500); }
+    else if (!quiet) U.toast("Couldn't find the paper. The whole sheet must be in view, on a darker surface. You can also drag the dots.", 5000);
+    return !!found;
   }
   function drawGrid(ctx, w, hh) {
     const v = (x, c, lw) => { ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.lineWidth = lw + 1; ctx.beginPath(); ctx.moveTo(x + 1, 0); ctx.lineTo(x + 1, hh); ctx.stroke(); ctx.strokeStyle = c; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, hh); ctx.stroke(); };
@@ -100,7 +204,7 @@
 
   // ---------- Actions ----------
   function setGuides(g) { S.guides = g; save(); requestDraw(); }
-  let toolNav = null, traceNav = null;
+  let toolNav = null, traceNav = null, paperSizeOpen = false;
   function openToolNav() { if (!toolNav) toolNav = U.navPush(() => { toolNav = null; act.stopTools(); }); }
   const act = {
     toggleLock() { S.locked = !S.locked; if (navigator.vibrate) navigator.vibrate(15); save(); renderBottom(); renderTop(); U.toast(S.locked ? 'Image locked.' : 'Image unlocked: you can move it again.', 1600); },
@@ -129,9 +233,20 @@
       if (S.guides.locked) { U.toast('Unlock the guides first (Guides ▸ Lock guides).'); return; }
       S.edgeTool = { target: handle, firstEdge: null }; S.measure = null; S.wide = false; openToolNav(); renderAll();
     },
-    stopTools() { S.edgeTool = null; S.measure = null; S.edgeDrag = null; if (toolNav) { const d = toolNav; toolNav = null; d(); } renderAll(); },
+    stopTools() { S.edgeTool = null; S.measure = null; S.edgeDrag = null; if (S.paperEdit) closePaper(); if (toolNav) { const d = toolNav; toolNav = null; d(); } renderAll(); },
+    startPaper() {
+      const first = !S.paper.corners;
+      if (first) S.paper = Object.assign({}, S.paper, { corners: T.PAPER.start.map((c) => Object.assign({}, c)) });
+      setPaperOn(true); S.paperEdit = true; S.paperDrag = null; S.edgeTool = null; S.measure = null; S.wide = false; openToolNav(); renderAll();
+      if (first && !findSheet(true)) U.toast('Drag the four dots onto the corners of your paper.', 4000);
+    },
+    paperOff() { setPaperOn(false); if (S.paperEdit) act.stopTools(); else renderAll(); U.toast('The image is flat on the screen again.', 2500); },
     startMeasure() { S.measure = []; S.edgeTool = null; S.wide = false; openToolNav(); renderAll(); }
   };
+  function closePaper() {
+    S.paperEdit = false; S.paperDrag = null; paperSizeOpen = false; bottomEl.style.visibility = ''; const a = area();
+    if (S.paper.on && !paperMatrixNow(a.w, a.h)) { setPaperOn(false); U.toast("Those corners don't make a sheet, so the image is flat on the screen again."); }
+  }
   // Tracing mode hides the controls and locks the image and guides, so a hand resting on the screen can't move them.
   function enterTrace() {
     if (toolOpen()) act.stopTools();
@@ -173,10 +288,21 @@
     toolLayer.addEventListener('pointerdown', (e) => {
       if (!toolOpen()) return; e.preventDefault(); toolLayer.setPointerCapture(e.pointerId); const p = pos(e);
       st = { id: e.pointerId, start: p, began: false, line: -1, end: 1, working: null };
+      if (S.paperEdit) {
+        let bi = -1, bd = 64; S.paper.corners.forEach((c, i) => { const d = Math.hypot(c.x * p.w - p.x, c.y * p.h - p.y); if (d < bd) { bd = d; bi = i; } });
+        if (bi < 0) { st = null; return; }
+        const c = S.paper.corners[bi]; S.paperDrag = { i: bi, gx: c.x * p.w - p.x, gy: c.y * p.h - p.y };
+        const note = document.querySelector('.toast'); if (note) note.remove(); // it would cover the magnifier
+        bottomEl.style.visibility = 'hidden'; requestDraw(); return;
+      }
       if (S.edgeTool) { S.edgeDrag = { a: { x: p.x, y: p.y }, b: { x: p.x, y: p.y } }; requestDraw(); }
     });
     toolLayer.addEventListener('pointermove', (e) => {
       if (!st || e.pointerId !== st.id) return; const p = pos(e);
+      if (S.paperEdit) {
+        const d = S.paperDrag; if (!d) return;
+        patchPaper({ corners: S.paper.corners.map((c, i) => (i === d.i ? { x: T.clamp((p.x + d.gx) / p.w, 0, 1), y: T.clamp((p.y + d.gy) / p.h, 0, 1) } : c)) }); return;
+      }
       if (S.edgeTool) { if (S.edgeDrag) { S.edgeDrag.b = { x: p.x, y: p.y }; requestDraw(); } return; }
       if (!S.measure) return;
       if (!st.began) { if (Math.hypot(p.x - st.start.x, p.y - st.start.y) < 6) return; st.began = true; beginMeasure(st, p); }
@@ -184,7 +310,8 @@
     });
     const end = (e, cancel) => {
       if (!st || e.pointerId !== st.id) return; const p = pos(e);
-      if (S.edgeTool) {
+      if (S.paperEdit) { S.paperDrag = null; bottomEl.style.visibility = ''; requestDraw(); }
+      else if (S.edgeTool) {
         const d = S.edgeDrag; S.edgeDrag = null;
         if (d && !cancel && Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y) >= 48) onEdgeDrawn(d.a, d.b, p.w, p.h); else requestDraw();
       } else if (S.measure && st.began) {
@@ -215,7 +342,10 @@
   // ---------- Stage touches (image + guides) ----------
   U.touchSurface(stage, {
     transformEnabled: () => !!(S.image && S.imageVisible && !S.locked && !toolOpen()),
-    onTransform: (g) => { S.transform = T.applyGesture(S.transform, g); save(); requestDraw(); },
+    onTransform: (g) => {
+      if (S.paper.on) { const a = area(), m = paperMatrixNow(a.w, a.h), z = sheetSize(); g = m && T.paperGesture(g, m, z.w, z.h); if (!g) return; } // move it on the sheet, not on the screen
+      S.transform = T.applyGesture(S.transform, g); save(); requestDraw();
+    },
     beginDrag: (p, size) => toolOpen() ? null : U.claimGuide(p, size, () => ({ guides: S.guides, editable: guidesEditable(), wide: S.wide, topReserve: safeTop() + U.TOP_RESERVE_BASE }),
       (hd, dx, dy, sz) => { if (!S.guides.locked) setGuides(T.dragged(S.guides, hd, dx, dy, sz.w, sz.h)); })
   });
@@ -264,7 +394,7 @@
     const r = await U.loadImageFile(file);
     S.busy = false;
     if (r.error) { U.toast(r.error); renderOverlays(); return; }
-    S.image = r.canvas; S.imageVisible = true; S.transform = T.newTransform(); S.filteredImage = null;
+    S.image = r.canvas; S.imageVisible = true; S.transform = T.newTransform(); S.altTransform = T.newTransform(); S.filteredImage = null;
     U.RefImage.save(r.canvas, file.type);
     save(); refreshStudy(); renderAll(); requestDraw(); showPreview();
   }
@@ -432,6 +562,7 @@
         h('div', {}, h('div', { class: 't1', style: 'font-weight:700;font-size:15px' }), h('div', { class: 't2', style: 'font-size:12px;max-width:190px' })));
       chipsEl.appendChild(tilt.el); updateTiltView();
     }
+    if (S.paper.on && !S.minimal && !S.paperEdit) chipsEl.appendChild(h('button', { class: 'badge', 'aria-label': 'The image lies on your paper. Tap to adjust the corners.', onclick: act.startPaper }, U.icon('guides', 18), h('span', { text: 'On paper · adjust' })));
     if (S.exposureLocked) chipsEl.appendChild(h('button', { class: 'badge', 'aria-label': 'Exposure and white balance locked. Tap to unlock.', onclick: () => toggleExposure() }, U.icon('lock', 18), h('span', { text: 'Exposure locked' })));
     if (S.frozen) chipsEl.appendChild(h('button', { class: 'badge', 'aria-label': 'Scene frozen. Tap to go back to the live camera.', onclick: () => unfreeze() }, U.icon('camera', 18), h('span', { text: 'Frozen · tap for live' })));
   }
@@ -450,6 +581,24 @@
       bottomEl.appendChild(h('div', { class: 'panel' }, h('div', { style: 'display:flex;align-items:flex-start;gap:8px' }, h('div', { style: 'flex:1' }, h('h2', { text: 'Setting the ' + name }), U.note(text)), h('button', { class: 'textbtn', text: 'Done', onclick: act.stopTools }))));
       return;
     }
+    if (S.paperEdit) {
+      // Kept low, so the sheet's near corners stay reachable; the paper size opens on request.
+      const P = S.paper, set = (p) => { patchPaper(p); renderBottom(); }, square = P.size === 'square', kids = [];
+      kids.push(h('div', { style: 'display:flex;align-items:center' }, h('h2', { style: 'flex:1', text: 'Mark the paper' }),
+        h('button', { class: 'textbtn', text: 'Turn off', onclick: act.paperOff }), h('button', { class: 'textbtn', text: 'Done', onclick: act.stopTools })));
+      if (paperSizeOpen) {
+        const sizes = U.chipRow(Object.keys(T.PAPER.sizes).map((k) => ({ key: k, label: T.PAPER.labels[k] })), P.size, (k) => set({ size: k })); sizes.classList.add('tight'); kids.push(sizes);
+        if (!square) kids.push(U.chipRow([{ key: false, label: 'Upright' }, { key: true, label: 'Sideways' }], P.landscape, (k) => set({ landscape: k })));
+        kids.push(U.note('If the picture looks stretched, check these two. Upright means the drawing is taller than it is wide.'));
+      } else kids.push(U.note('Drag each dot onto a corner. Then keep phone and paper still.'));
+      const row = h('div', { class: 'hrow' }, U.btn('Find paper', 'secondary', () => findSheet(false)),
+        U.btn('Turn', 'secondary', () => set({ turn: (P.turn + 1) % 4, landscape: !P.landscape })), // the sheet stays put, so a quarter turn swaps upright and sideways
+        U.btn(T.PAPER.labels[P.size] + (square ? '' : P.landscape ? ' sideways' : ' upright'), 'secondary', () => { paperSizeOpen = !paperSizeOpen; renderBottom(); }));
+      row.lastChild.setAttribute('aria-expanded', String(paperSizeOpen)); row.classList.add('compact'); kids.push(row);
+      kids.push(U.help('The yellow edge is the top of the drawing; Turn moves it to the next side. If a corner is off the screen, move the phone back, or mark a smaller rectangle on the paper and use that.'));
+      const panel = h('div', { class: 'panel' }, kids);
+      bottomEl.appendChild(panel); return;
+    }
     if (S.measure) { measureCardEl = h('div', { class: 'panel' }); bottomEl.appendChild(measureCardEl); renderBottomLive(); return; }
     const kids = [];
     if (hasImg) {
@@ -465,7 +614,7 @@
       hasImg ? toolBtn('reset', 'Reset', act.reset, { disabled: S.locked }) : null,
       toolBtn('guides', 'Guides', showGuides, { hl: hasGuides() }),
       toolBtn('measure', 'Measure', act.startMeasure),
-      toolBtn('tools', 'Tools', showTools, { hl: S.tiltMode !== 'off' || S.exposureLocked || S.studyView !== 'off' || !!S.frozen }),
+      toolBtn('tools', 'Tools', showTools, { hl: S.paper.on || S.tiltMode !== 'off' || S.exposureLocked || S.studyView !== 'off' || !!S.frozen }),
       toolBtn('trace', 'Trace', enterTrace)));
     bottomEl.appendChild(h('div', { class: 'panel' }, kids));
   }
@@ -521,6 +670,9 @@
   function showTools() {
     U.openSheet((sh) => {
       const out = [U.sheetHead('Tools', sh)];
+      out.push(h('h3', { text: 'Paper flat on the table' }), U.note('Lean the phone against something instead of holding it overhead. Mark the corners of your paper and the image lies on it in perspective.'));
+      out.push(U.btn(S.paper.on ? 'Adjust the paper corners' : 'Mark the paper corners', S.paper.on ? 'secondary' : 'primary', () => { sh.close(); act.startPaper(); }));
+      if (S.paper.on) out.push(U.btn('Back to a flat image', 'secondary', () => { sh.close(); act.paperOff(); }));
       out.push(h('h3', { text: 'Outline view' }), U.help('See the reference image, or a frozen still of the real scene, as lines only. It changes what you see, not the file.'));
       out.push(U.chipRow([{ key: 'off', label: 'Normal' }, { key: 'outline', label: 'Outline' }], S.studyView, (v) => { S.studyView = v; refreshStudy(); sh.refresh(); }));
       if (S.studyView === 'outline') {
@@ -571,6 +723,7 @@
   new ResizeObserver(() => {
     const a = area(), land = a.w > a.h;
     if (lastLandscape !== null && land !== lastLandscape && S.frozen) unfreeze('Frozen scene released because the phone was turned.');
+    if (lastLandscape !== null && land !== lastLandscape && S.paper.on) { act.paperOff(); S.paper = Object.assign({}, S.paper, { corners: null }); save(); U.toast('The phone was turned, so the paper corners need marking again.', 6000, { label: 'Mark', fn: act.startPaper }); }
     lastLandscape = land; renderBottomLive(); requestDraw();
   }).observe(stage);
 

@@ -205,4 +205,55 @@ test('curved: the horizon can be grabbed on the curve, and tilt is limited', () 
 });
 test('curved: edge tool does not apply', () => { assert.strictEqual(T.pointFromEdge(curved(), 'vp1', 0, 0, 100, 100, 400, 800), null); });
 
+// ---- Paper lying flat, seen at a slant ----
+const sheet = [{ x: 120, y: 200 }, { x: 290, y: 210 }, { x: 370, y: 480 }, { x: 30, y: 460 }];
+test('paper: the sheet corners land on the marked corners, and back', () => {
+  const m = T.paperMatrix(sheet, 0);
+  [[0, 0], [1, 0], [1, 1], [0, 1]].forEach(([u, v], i) => {
+    const p = T.applyH(m.toScreen, u, v); near(p.x, sheet[i].x, 1e-6); near(p.y, sheet[i].y, 1e-6);
+    const q = T.applyH(m.toPaper, sheet[i].x, sheet[i].y); near(q.x, u, 1e-9); near(q.y, v, 1e-9);
+  });
+});
+test('paper: matches a real tilted camera, not just the corners', () => {
+  // An A4 sheet on a table 1.5-3.5 units ahead, camera 2 above it looking down 40 degrees.
+  const t = 40 * Math.PI / 180, cam = (X, Z) => { const y = -2, yc = y * Math.cos(t) + Z * Math.sin(t), zc = -y * Math.sin(t) + Z * Math.cos(t); return { x: 200 + 500 * X / zc, y: 400 - 500 * yc / zc }; };
+  const W = 1.4, far = 3.5, near_ = 1.5, m = T.paperMatrix([cam(-W / 2, far), cam(W / 2, far), cam(W / 2, near_), cam(-W / 2, near_)], 0);
+  for (const [u, v] of [[0.5, 0.5], [0.25, 0.1], [0.8, 0.7]]) {
+    const want = cam(-W / 2 + u * W, far - v * (far - near_)), got = T.applyH(m.toScreen, u, v); near(got.x, want.x, 1e-6); near(got.y, want.y, 1e-6);
+  }
+  assert.ok(T.applyH(m.toScreen, 0.5, 0.5).y < (cam(0, far).y + cam(0, near_).y) / 2, 'the middle of the sheet sits nearer the far edge');
+});
+test('paper: turning moves the top of the drawing to the next edge', () => {
+  const p = T.applyH(T.paperMatrix(sheet, 1).toScreen, 0, 0); near(p.x, sheet[1].x, 1e-6); near(p.y, sheet[1].y, 1e-6);
+});
+test('paper: crossed or flat corners are refused; corners are ordered', () => {
+  assert.strictEqual(T.paperMatrix([sheet[0], sheet[2], sheet[1], sheet[3]], 0), null);
+  assert.strictEqual(T.paperMatrix([{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 200, y: 0 }, { x: 50, y: 100 }], 0), null);
+  assert.deepStrictEqual(T.orderCorners([sheet[2], sheet[0], sheet[3], sheet[1]]), sheet);
+});
+test('paper: a drag moves the image so it stays under the finger', () => {
+  const m = T.paperMatrix(sheet, 0), pw = 700, ph = 990, g = { cx: 200, cy: 330, panX: 24, panY: -31, zoom: 1, rotDeg: 0, vw: 400, vh: 800 };
+  const t = T.applyGesture(T.newTransform(), T.paperGesture(g, m, pw, ph)), a = T.applyH(m.toPaper, 200, 330);
+  const moved = T.applyH(m.toScreen, a.x + t.offsetX * pw / pw, a.y + t.offsetY * pw / ph); near(moved.x, 224, 1e-6); near(moved.y, 299, 1e-6);
+});
+test('paper: proportions', () => { near(T.paperAspect('a4', false), 210 / 297, 1e-9); near(T.paperAspect('a4', true), 297 / 210, 1e-9); });
+const scene = (quad, paper, table, w = 160, h = 320) => {
+  const d = new Uint8ClampedArray(w * h * 4), m = quad && T.paperMatrix(quad, 0);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const q = m && T.applyH(m.toPaper, x + 0.5, y + 0.5), on = q && q.x >= 0 && q.x <= 1 && q.y >= 0 && q.y <= 1, c = on ? paper : table, noise = ((x * 7 + y * 13) % 11) - 5, i = (y * w + x) * 4;
+    d[i] = c[0] + noise; d[i + 1] = c[1] + noise; d[i + 2] = c[2] + noise; d[i + 3] = 255;
+  }
+  return T.findPaper(d, w, h);
+};
+test('paper: finds a white sheet on a wooden table, straight or turned', () => {
+  for (const quad of [[{ x: 45, y: 90 }, { x: 118, y: 92 }, { x: 146, y: 200 }, { x: 12, y: 196 }], [{ x: 60, y: 70 }, { x: 140, y: 120 }, { x: 95, y: 220 }, { x: 14, y: 150 }]]) {
+    const f = scene(quad, [225, 222, 215], [140, 95, 60]); assert.ok(f, 'found');
+    const want = T.orderCorners(quad); f.forEach((p, i) => assert.ok(Math.hypot(p.x - want[i].x, p.y - want[i].y) < 4, i + ' ' + JSON.stringify(p)));
+  }
+});
+test('paper: gives up when there is no sheet, or it runs off the picture', () => {
+  assert.strictEqual(scene(null, [0, 0, 0], [140, 95, 60]), null);
+  assert.strictEqual(scene([{ x: 45, y: 90 }, { x: 118, y: 92 }, { x: 190, y: 380 }, { x: -20, y: 380 }], [225, 222, 215], [140, 95, 60]), null);
+});
+
 console.log(n + ' tests passed');

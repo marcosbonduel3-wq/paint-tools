@@ -41,6 +41,16 @@ The red **●** button in TraceView's top bar (also shown in tracing mode) recor
 - There is no sound.
 - Videos are MP4 when the browser can make MP4 (recent Chrome can), otherwise WebM.
 
+## Tracing with the paper flat on the table
+
+You don't have to hold the phone straight above the paper. Lay the paper flat, lean the phone against something so the **whole sheet** is in view, then use TraceView ▸ **Tools ▸ Mark the paper corners**.
+
+- The app looks for the sheet by itself (a light sheet on a darker surface works best). Drag any dot that is off; a magnifier shows the exact corner. **Find paper** tries again.
+- Set the paper size (A4, A3, A5, Letter, Square) and Upright or Sideways, so the picture keeps its true proportions. **Turn** moves the top of the drawing (yellow edge) to the next side.
+- Tap **Done**. The image now lies on the sheet in perspective, and moving, pinching and turning it happen on the paper.
+- The corners don't follow the paper: **keep the phone and the paper still** (tape the sheet down). If something moves, the teal outline no longer matches the sheet; tap **On paper · adjust** to fix it.
+- **Turn off** goes back to the flat image, which stays where you left it.
+
 ## Curved (fisheye) perspective
 
 Guides ▸ **Curved** draws curvilinear perspective, the wide-angle style used by urban sketchers such as Paul Heaston: straight edges bow into curves so a whole room or street fits on one page.
